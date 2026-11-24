@@ -103,12 +103,58 @@ Target:
 - [ ] Status/diff/scan ops may still fan out internally where profitable,
       but share one index/status scan instead of three independent ones.
 
-## Phase 4 — naming unification
+## Phase 4 — elisp consolidation & naming unification
+
+Two jobs: (a) collapse the dual git-CLI/server code paths into single
+canonical functions, and (b) unify naming. Do this *after* the file
+split (Phase 1) and protocol redesign (Phase 2) so renames don't collide
+with structural moves. Mechanical changes only — the UI-equivalence
+suite (`make -C test test-ui`) must stay byte-identical throughout.
+
+### Elisp consolidation (do before renames)
+
+The POC grew a parallel universe: ~15 functions exist in CLI and
+server variants (`magit-get-current-branch`/`-v2`,
+`magit-status-setup-buffer`/`-new`/`-cb`, `magit-diff--get-value`/`-new`,
+`magit-log--get-value`/`-new`), `git-info` is threaded as an optional
+arg, and `git-info-for-hooks` is dynamically bound to smuggle the
+server response through ~20 call sites. Some canonical git-CLI
+functions even consult `git-info-for-hooks` internally (e.g.
+`magit-git.el` `magit-rev-by-idx`, `magit-list-worktrees`) — that
+pollution must go.
+
+Design decision (already made): **one pipeline, polymorphic fetch.**
+Do NOT fork the rendering tree — presentation (section inserters,
+faces, hooks) is identical on both paths; only data acquisition
+differs. `magit-status-setup-buffer-cb` remains the server entry
+point, but everything below it converges back onto the canonical
+functions.
+
+- [ ] Collapse `*-v2` / `*-new` leaf pairs into the canonical name
+      with an optional `git-info` parameter: non-nil → read the
+      pre-fetched server field; nil → run the git CLI command as
+      before. The `-v2` bodies are ~90% of the way there.
+- [ ] Remove `git-info-for-hooks` dynamic binding: thread `git-info`
+      explicitly through the section inserters that need it. This
+      requires signature changes up the call chain — do it in one
+      mechanical pass, not piecemeal.
+- [ ] Purge `git-info-for-hooks` checks from canonical CLI functions
+      (`magit-git.el`, `magit-diff.el`, `magit-log.el`) — after
+      explicit threading they should be unreachable on the CLI path.
+- [ ] Keep per-section fallback where genuinely needed: unmerged diffs
+      (`magit--git-info-unmerged-p` → `magit--insert-diff`), missing
+      server binary, bare/unborn repos. Fallback is per-*section*, not
+      per-function-tree.
+- [ ] Decide the default: make `magit-status` itself try the server
+      (fall back to `magit-status-setup-buffer` CLI on nil/error),
+      retiring `magit-status-new` as a separate command — or keep
+      `-new` as an explicit escape hatch. Pick one; document in the
+      docstring.
+
+### Naming (after consolidation)
 
 The codebase currently mixes several naming schemes; pick one per layer
-and rename mechanically (no behavior change). Do this *after* the file
-split (Phase 1) and protocol redesign (Phase 2) so renames don't collide
-with structural moves.
+and rename mechanically (no behavior change).
 
 C side (`src/`):
 
@@ -136,22 +182,17 @@ C side (`src/`):
       share generated names (e.g. `MAGIT_KEY_STATUS` ↔
       `magit-key-status`), not hand-maintained parallel lists.
 
-Elisp side (`lisp/`):
+Elisp side (`lisp/`) — after consolidation, what remains is naming:
 
-- [ ] The `-new` / `-v2` / `-cb` suffixes are placeholders:
-      `magit-status-setup-buffer-cb`, `magit-setup-buffer-internal-new`,
-      `magit-get-current-branch-v2`, `magit-rev-by-idx`'s git-info arg,
-      `magit--insert-log-for-status`, `magit--git-wash-*` (logs/diff-lines/
-      staged). Once the server path is the primary one, rename to the
-      canonical name and keep the git-CLI variant as the fallback
-      (e.g. `magit-insert-unstaged-changes` dispatches internally on
-      `git-info-for-hooks` instead of parallel `*-new` functions).
-- [ ] `git-info` / `git-info-for-hooks`: `git-info-for-hooks` is a
-      dynamic variable set only during buffer setup — rename to
-      `magit--server-info` (or similar) and document the binding scope;
-      `magit-info-get` → `magit-server-info-get` for symmetry.
+- [ ] `magit-status-setup-buffer-cb` / `magit-setup-buffer-internal-new`:
+      once `magit-status` dispatches to the server internally, rename to
+      canonical names (the `-cb`/`-new` suffixes should not survive).
+- [ ] `magit--git-wash-*` (logs/diff-lines/staged): these are server-side
+      washers parallel to `magit--git-wash`; pick one naming scheme
+      (`magit--server-wash-*`?) once consolidation settles which are
+      still needed.
 - [ ] `magit-info-*-enum` constants (1–28 in `magit-status.el`) are
-      positional wire keys — after Phase 4 codegen they become generated;
+      positional wire keys — after Phase 5 codegen they become generated;
       consider replacing the numeric enums entirely with keyword keys
       (`:status`, `:diff`) if msgpack maps support them cheaply.
 - [ ] `magit-server-*` prefix in `magit-client.el` is fine; ensure new
