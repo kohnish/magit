@@ -1,3 +1,4 @@
+#include "cleanup.h"
 #include "kstring.h"
 #include "msgpack_handler.h"
 #include "platform.h"
@@ -172,14 +173,6 @@ static void gh_log_git_error(gh_log_level_t level, const char *func, int line,
         if ((ret) < 0) {                           \
             GH_LOG_GIT_ERR((ret), __VA_ARGS__);    \
             return (ret);                          \
-        }                                          \
-    } while (0)
-
-#define GH_CHECK_GOTO(label, ret, ...)             \
-    do {                                           \
-        if ((ret) < 0) {                           \
-            GH_LOG_GIT_ERR((ret), __VA_ARGS__);    \
-            goto label;                            \
         }                                          \
     } while (0)
 
@@ -391,31 +384,8 @@ typedef struct {
     char *match;
 } find_tag_ctx;
 
-#include <string.h>
-#include <git2.h>
-#include <git2/sys/errors.h>   /* git_error_clear() */
-
 #define NUL(out) kputc('\0', (out))
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <git2.h>
-#include <git2/sys/errors.h>
-#include "kstring.h"
-
 #define FF '\x0c'
-#define CLEANUP(fn) __attribute__((cleanup(fn)))
-
-#define DEFINE_CLEANUP(type, free_fn)                        \
-    static inline void cleanup_##type(type **p) {            \
-        if (*p)                                              \
-            free_fn(*p);                                     \
-    }
-
-DEFINE_CLEANUP(git_reference,          git_reference_free)
-DEFINE_CLEANUP(git_object,             git_object_free)
-
-static inline void cleanup_git_buf(git_buf *b) { git_buf_dispose(b); }
 
 /* git rev-parse --verify --abbrev-ref <branch>@{upstream}
  * Appends "<upstream-short-name>\n" (e.g. "origin/master") on success.
@@ -987,27 +957,39 @@ static char *log_decorations_for(const log_deco_t *items, size_t n,
     return result;
 }
 
+typedef struct {
+    log_deco_t *items;
+    size_t n;
+} log_deco_list_t;
+
+static void log_deco_list_cleanup(log_deco_list_t *l) {
+    if (l->items) {
+        for (size_t i = 0; i < l->n; i++)
+            log_deco_free(&l->items[i]);
+        free(l->items);
+    }
+}
+#define LOG_DECO_LIST_CLEANUP CLEANUP(log_deco_list_cleanup)
+
 static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
-    git_revwalk *walker = NULL;
-    git_commit *commit = NULL;
+    GIT_REVWALK_CLEANUP git_revwalk *walker = NULL;
+    LOG_DECO_LIST_CLEANUP log_deco_list_t decos = {NULL, 0};
     git_oid oid;
     size_t count = 0;
     size_t walked = 0;
     int ret = 0;
-    log_deco_t *decos = NULL;
-    size_t deco_n = 0;
 
     /* Decorations are needed for every emitted commit; collect them once. */
-    ret = collect_log_decorations(repo, &decos, &deco_n);
-    GH_CHECK_GOTO(out, ret, "collect_log_decorations");
+    ret = collect_log_decorations(repo, &decos.items, &decos.n);
+    GH_CHECK_RET(ret, "collect_log_decorations");
 
     /* Create a revision walker */
     ret = git_revwalk_new(&walker, repo);
-    GH_CHECK_GOTO(out, ret, "git_revwalk_new");
+    GH_CHECK_RET(ret, "git_revwalk_new");
 
     /* Push HEAD as the starting point */
     ret = git_revwalk_push_head(walker);
-    GH_CHECK_GOTO(out, ret, "git_revwalk_push_head");
+    GH_CHECK_RET(ret, "git_revwalk_push_head");
 
     /* Do NOT call git_revwalk_sorting: any sort mode sets walk->limited,
      * which makes libgit2 eagerly traverse the ENTIRE reachable history
@@ -1015,7 +997,6 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
      * linux.git.  The default unsorted walk is already lazy and
      * date-ordered (parents are inserted by commit time as discovered),
      * matching `git log`'s default order closely enough for -n30. */
-    GH_CHECK_GOTO(out, ret, "git_revwalk_sorting");
 
     /* Iterate through commits */
     while ((ret = git_revwalk_next(&oid, walker)) == 0) {
@@ -1024,20 +1005,20 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
             break;
 
         /* Lookup the commit */
+        GIT_COMMIT_CLEANUP git_commit *commit = NULL;
         ret = git_commit_lookup(&commit, repo, &oid);
         if (ret < 0) {
             GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_commit_lookup");
+            ret = 0;
             continue;
         }
 
         /* %h: abbreviated hash, like `git log --format=%h` */
-        git_buf sid = GIT_BUF_INIT;
+        CLEANUP_GIT_BUF git_buf sid = GIT_BUF_INIT;
         ret = git_object_short_id(&sid, (git_object *)commit);
         if (ret < 0) {
             GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_object_short_id");
-            git_buf_dispose(&sid);
-            git_commit_free(commit);
-            commit = NULL;
+            ret = 0;
             continue;
         }
 
@@ -1061,7 +1042,7 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         /* Format: %h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s\n */
         kputs(sid.ptr, out);
         kputc('\x0c', out);
-        char *deco = log_decorations_for(decos, deco_n, full_hex);
+        char *deco = log_decorations_for(decos.items, decos.n, full_hex);
         if (deco) {
             kputs(deco, out);
             free(deco);
@@ -1075,9 +1056,6 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         kputsn(subject, subject_len, out);
         kputc('\n', out);
 
-        git_buf_dispose(&sid);
-        git_commit_free(commit);
-        commit = NULL;
         count++;
     }
 
@@ -1090,17 +1068,6 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         ret = 0;
     else
         GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_revwalk_next");
-
-out:
-    if (commit)
-        git_commit_free(commit);
-    if (walker)
-        git_revwalk_free(walker);
-    if (decos) {
-        for (size_t i = 0; i < deco_n; i++)
-            log_deco_free(&decos[i]);
-        free(decos);
-    }
 
     return ret;
 }
@@ -1120,15 +1087,15 @@ static int append_branch_record(git_repository *repo, git_reference *ref,
     const char *short_name = NULL;
     const char *up_name = NULL;
     const char *subject = "";
-    git_buf up_buf = GIT_BUF_INIT;
-    git_commit *commit = NULL;
+    CLEANUP_GIT_BUF git_buf up_buf = GIT_BUF_INIT;
+    GIT_COMMIT_CLEANUP git_commit *commit = NULL;
     git_oid oid, up_oid;
     size_t ahead = 0, behind = 0;
     int track = 0;              /* 0 = none, 1 = counts, 2 = gone */
     int is_head, have_oid, ret;
 
     ret = git_branch_name(&short_name, ref);
-    GH_CHECK_GOTO(out, ret, "git_branch_name(%s)", refname);
+    GH_CHECK_RET(ret, "git_branch_name(%s)", refname);
 
     is_head = (git_branch_is_head(ref) == 1);
 
@@ -1141,7 +1108,7 @@ static int append_branch_record(git_repository *repo, git_reference *ref,
         git_error_clear();
     } else {
         GH_LOG_GIT_ERR(ret, "git_branch_upstream_name(%s)", refname);
-        goto out;
+        return ret;
     }
 
     /* name_to_id resolves symbolic refs too. */
@@ -1154,7 +1121,7 @@ static int append_branch_record(git_repository *repo, git_reference *ref,
     if (up_name && have_oid) {
         if (git_reference_name_to_id(&up_oid, repo, up_name) == 0) {
             ret = git_graph_ahead_behind(&ahead, &behind, repo, &oid, &up_oid);
-            GH_CHECK_GOTO(out, ret, "git_graph_ahead_behind(%s, %s)", refname, up_name);
+            GH_CHECK_RET(ret, "git_graph_ahead_behind(%s, %s)", refname, up_name);
             track = 1;
         } else {
             GH_LOG_DEBUG("upstream %s of %s is gone", up_name, refname);
@@ -1194,47 +1161,33 @@ static int append_branch_record(git_repository *repo, git_reference *ref,
 
     kputs(subject, out);
     kputc('\n', out);
-    ret = 0;
-
-out:
-    git_commit_free(commit);
-    git_buf_dispose(&up_buf);
-    return ret;
+    return 0;
 }
 
 /* git for-each-ref '--format=%(HEAD)%00%(refname:short)%00%(refname)%00
  *   %(upstream:short)%00%(upstream)%00%(upstream:track)%00%00%00%00%(subject)'
  *   refs/heads */
 static int get_branch_list(git_repository *repo, kstring_t *out) {
-    git_branch_iterator *iter = NULL;
-    git_reference *ref = NULL;
-    git_branch_t type;
+    GIT_BRANCH_ITERATOR_CLEANUP git_branch_iterator *iter = NULL;
     int ret;
 
     ret = git_branch_iterator_new(&iter, repo, GIT_BRANCH_LOCAL);
-    if (ret < 0) {
-        GH_LOG_GIT_ERR(ret, "git_branch_iterator_new");
-        return ret;
-    }
+    GH_CHECK_RET(ret, "git_branch_iterator_new");
 
-    while ((ret = git_branch_next(&ref, &type, iter)) == 0) {
+    for (;;) {
+        GIT_REFERENCE_CLEANUP git_reference *ref = NULL;
+        git_branch_t type;
+        ret = git_branch_next(&ref, &type, iter);
+        if (ret == GIT_ITEROVER)
+            return 0;
+        GH_CHECK_RET(ret, "git_branch_next");
         ret = append_branch_record(repo, ref, out);
-        if (ret < 0)
+        if (ret < 0) {
             GH_LOG_ERROR("append_branch_record(%s) failed: code=%d",
                          git_reference_name(ref), ret);
-        git_reference_free(ref);
-        ref = NULL;
-        if (ret < 0)
-            goto out;
+            return ret;
+        }
     }
-    if (ret == GIT_ITEROVER)
-        ret = 0;
-    else
-        GH_LOG_GIT_ERR(ret, "git_branch_next");
-
-out:
-    git_branch_iterator_free(iter);
-    return ret;
 }
 
 /* git rev-parse --verify <full-refname>
@@ -1286,21 +1239,21 @@ static int get_rev_parse_verify(git_repository *repo, const char *spec,
 /* git diff --ita-visible-in-index --cached --no-ext-diff --no-prefix --
  * (HEAD tree -> index, no pathspec) */
 static int get_staged(git_repository *repo, kstring_t *out) {
-    git_index *index = NULL;
-    git_reference *head_ref = NULL;
-    git_object *head_obj = NULL;
+    GIT_INDEX_CLEANUP git_index *index = NULL;
+    GIT_REFERENCE_CLEANUP git_reference *head_ref = NULL;
+    GIT_OBJECT_CLEANUP git_object *head_obj = NULL;
     git_tree *head_tree = NULL;
-    git_diff *diff = NULL;
+    GIT_DIFF_CLEANUP git_diff *diff = NULL;
     git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
     git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
-    git_buf buf = GIT_BUF_INIT;
+    CLEANUP_GIT_BUF git_buf buf = GIT_BUF_INIT;
     int ret;
 
     ret = git_repository_index(&index, repo);
     GH_CHECK_RET(ret, "git_repository_index");
 
     ret = git_index_read(index, 0);
-    GH_CHECK_GOTO(out, ret, "git_index_read");
+    GH_CHECK_RET(ret, "git_index_read");
 
     /* Unborn HEAD: leave head_tree NULL so we diff against the empty tree. */
     ret = git_repository_head(&head_ref, repo);
@@ -1309,10 +1262,10 @@ static int get_staged(git_repository *repo, kstring_t *out) {
         git_error_clear();
     } else if (ret < 0) {
         GH_LOG_GIT_ERR(ret, "git_repository_head");
-        goto out;
+        return ret;
     } else {
         ret = git_reference_peel(&head_obj, head_ref, GIT_OBJECT_TREE);
-        GH_CHECK_GOTO(out, ret, "git_reference_peel(HEAD -> tree)");
+        GH_CHECK_RET(ret, "git_reference_peel(HEAD -> tree)");
         head_tree = (git_tree *)head_obj;
     }
 
@@ -1321,34 +1274,27 @@ static int get_staged(git_repository *repo, kstring_t *out) {
     opts.new_prefix = "";
 
     ret = git_diff_tree_to_index(&diff, repo, head_tree, index, &opts);
-    GH_CHECK_GOTO(out, ret, "git_diff_tree_to_index");
+    GH_CHECK_RET(ret, "git_diff_tree_to_index");
 
     find_opts.flags = GIT_DIFF_FIND_RENAMES;
     ret = git_diff_find_similar(diff, &find_opts);
-    GH_CHECK_GOTO(out, ret, "git_diff_find_similar");
+    GH_CHECK_RET(ret, "git_diff_find_similar");
 
     ret = git_diff_to_buf(&buf, diff, GIT_DIFF_FORMAT_PATCH);
-    GH_CHECK_GOTO(out, ret, "git_diff_to_buf");
+    GH_CHECK_RET(ret, "git_diff_to_buf");
 
     kputsn(buf.ptr, buf.size, out);
     GH_LOG_DEBUG("staged diff: %zu bytes", (size_t)buf.size);
-
-out:
-    git_buf_dispose(&buf);
-    git_diff_free(diff);
-    git_object_free(head_obj);   /* frees head_tree too, same pointer */
-    git_reference_free(head_ref);
-    git_index_free(index);
-    return ret;
+    return 0;
 }
 
 /* git diff --ita-visible-in-index --no-ext-diff --no-prefix --
  * (index -> worktree, no pathspec) */
 static int get_diff_patch(git_repository *repo, kstring_t *out) {
-    git_diff *diff = NULL;
+    GIT_DIFF_CLEANUP git_diff *diff = NULL;
     git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
     git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
-    git_buf buf = GIT_BUF_INIT;
+    CLEANUP_GIT_BUF git_buf buf = GIT_BUF_INIT;
     int ret;
 
     /* git's default since 2.14; --ita-visible-in-index is also the default */
@@ -1360,29 +1306,25 @@ static int get_diff_patch(git_repository *repo, kstring_t *out) {
 
     /* NULL index = use the repo's own index. No pathspec = whole tree. */
     ret = git_diff_index_to_workdir(&diff, repo, NULL, &opts);
-    GH_CHECK_GOTO(out, ret, "git_diff_index_to_workdir");
+    GH_CHECK_RET(ret, "git_diff_index_to_workdir");
 
     /* diff.renames defaults to true in git */
     find_opts.flags = GIT_DIFF_FIND_RENAMES;
     ret = git_diff_find_similar(diff, &find_opts);
-    GH_CHECK_GOTO(out, ret, "git_diff_find_similar");
+    GH_CHECK_RET(ret, "git_diff_find_similar");
 
     ret = git_diff_to_buf(&buf, diff, GIT_DIFF_FORMAT_PATCH);
-    GH_CHECK_GOTO(out, ret, "git_diff_to_buf");
+    GH_CHECK_RET(ret, "git_diff_to_buf");
 
     kputsn(buf.ptr, buf.size, out);
     GH_LOG_DEBUG("worktree diff: %zu bytes", (size_t)buf.size);
-
-out:
-    git_buf_dispose(&buf);
-    git_diff_free(diff);
-    return ret;
+    return 0;
 }
 
 static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
-    git_status_list *status = NULL;
+    GIT_STATUS_CLEANUP git_status_list *status = NULL;
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-    git_index *index = NULL;
+    GIT_INDEX_CLEANUP git_index *index = NULL;
     size_t i, n;
     int ret;
 
@@ -1446,12 +1388,12 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
                 ret = git_repository_index(&index, repo);
                 if (ret < 0) {
                     GH_LOG_GIT_ERR(ret, "git_repository_index");
-                    goto out;
+                    return ret;
                 }
                 ret = git_index_read(index, 0);
                 if (ret < 0) {
                     GH_LOG_GIT_ERR(ret, "git_index_read");
-                    goto out;
+                    return ret;
                 }
             }
             st1 = git_index_get_bypath(index, path, GIT_INDEX_STAGE_ANCESTOR) != NULL;
@@ -1498,10 +1440,6 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
         }
     }
 
-out:
-    git_status_list_free(status);
-    if (index)
-        git_index_free(index);
     return ret;
 }
 
