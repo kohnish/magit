@@ -74,6 +74,16 @@ enum MAGIT_RES_KEY {
     MAGIT_RES_KEY_ERROR,
 };
 
+/* Keys in the op-result envelope {id, ok, data}; unrelated to the
+ * positional MAGIT_RES_KEY_* status-bundle schema. */
+enum MAGIT_OP_KEY {
+    MAGIT_OP_KEY_ID = 0,
+    MAGIT_OP_KEY_OK,
+    MAGIT_OP_KEY_DATA,
+};
+
 int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len);
 int msgpack_handler_send(magit_res_T *res);
 int msgpack_handler_send_error(uint64_t id, const char *msg);
+int msgpack_handler_send_op_result(uint64_t id, int ok,
+                                   const unsigned char *data, size_t data_len);

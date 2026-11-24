@@ -132,6 +132,39 @@ int msgpack_handler_send(magit_res_T *res) {
     return 0;
 }
 
+/* Sends {0: id, 1: ok, 2: <data>} where <data> is one already-packed
+ * msgpack value whose raw bytes are appended verbatim. */
+int msgpack_handler_send_op_result(uint64_t id, int ok,
+                                   const unsigned char *data, size_t data_len) {
+    MSGBUF_CLEANUP msgpack_sbuffer buf;
+    msgpack_sbuffer_init(&buf);
+    msgpack_packer packer;
+    msgpack_packer_init(&packer, &buf, msgpack_sbuffer_write);
+
+    msgpack_pack_map(&packer, 3);
+    msgpack_pack_int(&packer, MAGIT_OP_KEY_ID);
+    msgpack_pack_uint64(&packer, id);
+    msgpack_pack_int(&packer, MAGIT_OP_KEY_OK);    /* 1 */
+    msgpack_pack_int(&packer, ok ? 1 : 0);
+    msgpack_pack_int(&packer, MAGIT_OP_KEY_DATA);  /* 2 */
+    if (data && data_len)
+        msgpack_sbuffer_write(&buf, (const char *)data, data_len);
+    else
+        msgpack_pack_nil(&packer);
+
+    uint32_t len = (uint32_t)buf.size;
+    uint8_t header[4] = {
+        (uint8_t)((len >> 24) & 0xff),
+        (uint8_t)((len >> 16) & 0xff),
+        (uint8_t)((len >> 8) & 0xff),
+        (uint8_t)(len & 0xff)
+    };
+    fwrite(header, 1, sizeof(header), stdout);
+    fwrite(buf.data, 1, buf.size, stdout);
+    fflush(stdout);
+    return 0;
+}
+
 int msgpack_handler_send_error(uint64_t id, const char *msg) {
     msgpack_sbuffer buf;
     msgpack_sbuffer_init(&buf);
@@ -175,6 +208,9 @@ int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
     uint64_t id = 0;
     uint64_t cmd = 0;
     STR_CLEANUP kstring_t *pwd = NULL;
+    STR_CLEANUP kstring_t *op = NULL;
+    unsigned char *args = NULL;
+    size_t args_len = 0;
 
     for (uint32_t i = 0; i < obj->via.map.size; i++) {
         msgpack_object key = obj->via.map.ptr[i].key;
@@ -203,27 +239,59 @@ int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
             }
             pwd = str_create(val.via.str.ptr, val.via.str.size);
             break;
+        case MSGKEY_OP_STR:
+            if (val.type != MSGPACK_OBJECT_STR) {
+                return ERR_INVALID_KEY_VAL_TYPE;
+            }
+            op = str_create(val.via.str.ptr, val.via.str.size);
+            break;
+        case MSGKEY_ARGS_MAP:
+            /* Re-pack the args object into owned bytes; the unpacked
+             * result (and its zone) dies at scope exit. */
+            {
+                MSGBUF_CLEANUP msgpack_sbuffer buf;
+                msgpack_sbuffer_init(&buf);
+                msgpack_packer packer;
+                msgpack_packer_init(&packer, &buf, msgpack_sbuffer_write);
+                if (msgpack_pack_object(&packer, val) < 0)
+                    return ERR_UNEXPECTED_MSG;
+                args_len = buf.size;
+                args = malloc(args_len ? args_len : 1);
+                if (!args)
+                    return ERR_UNEXPECTED_MSG;
+                memcpy(args, buf.data, args_len);
+            }
+            break;
         };
     }
 
-    // FILE *fp = fopen("/var/tmp/log", "a");
-    // fprintf(fp, "WIP: received %lu\n", id);
-    // fclose(fp);
-
     if (id == 0) {
+        free(args);
         return ERR_UNEXPECTED_MSG;
     }
+
+    /* Op-based request: {id, op, args?} takes precedence over cmd.
+     * queue_op takes ownership of args and copies the op name;
+     * pwd ownership transfers as usual. */
+    if (op && op->l > 0) {
+        return git_handler_queue_op(loop, id, op->s, args, args_len,
+                                    xfer(pwd));
+    }
+
     if (cmd == 0) {
         msgpack_handler_send_error(id, "missing cmd");
+        free(args);
         return ERR_UNEXPECTED_MSG;
     }
 
     switch ((enum CMD)cmd) {
     case CMD_GIT_STATUS:
         git_handler_queue_git_status(loop, id, xfer(pwd));
+        free(args);
         return 0;
     }
 
     msgpack_handler_send_error(id, "unknown cmd");
+    free(args);
     return ERR_UNEXPECTED_MSG;
 }

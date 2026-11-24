@@ -483,3 +483,351 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     }
     return ret;
 }
+
+/* ========================================================================
+ * Op-based requests: {id, op, args?} -> {id, ok, data}
+ *
+ * Each op packs exactly one msgpack value into its private sbuffer on the
+ * worker thread; after_op wraps it in the {id, ok, data} envelope on the
+ * loop thread. Ops wrap the same task_* getters as the legacy bundle, so
+ * every status field is individually fetchable.
+ * ======================================================================== */
+
+typedef int (*magit_op_fn)(git_repository *repo, msgpack_object *args,
+                           msgpack_sbuffer *data);
+
+typedef struct {
+    const char *name;
+    magit_op_fn fn;
+} magit_op_t;
+
+typedef struct {
+    uv_work_t req;
+    uint64_t id;
+    char *op;
+    unsigned char *args;
+    size_t args_len;
+    kstring_t *pwd;
+    kstring_t *repo_path;
+    msgpack_sbuffer data;
+    int result;
+    char err[160];
+} op_req_T;
+
+static void op_req_cleanup(op_req_T **req) {
+    if (req && *req) {
+        op_req_T *d = *req;
+        free(d->op);
+        free(d->args);
+        if (d->pwd) {
+            free(d->pwd->s);
+            free(d->pwd);
+        }
+        if (d->repo_path) {
+            free(d->repo_path->s);
+            free(d->repo_path);
+        }
+        msgpack_sbuffer_destroy(&d->data);
+        free(d);
+    }
+}
+#define OP_REQ_CLEANUP __attribute__((cleanup(op_req_cleanup)))
+
+/* ---- args helpers ---- */
+
+static const msgpack_object *op_arg_find(const msgpack_object *args,
+                                         const char *key) {
+    size_t klen = strlen(key);
+    if (!args || args->type != MSGPACK_OBJECT_MAP)
+        return NULL;
+    for (uint32_t i = 0; i < args->via.map.size; i++) {
+        msgpack_object k = args->via.map.ptr[i].key;
+        if (k.type == MSGPACK_OBJECT_STR && k.via.str.size == klen &&
+            memcmp(k.via.str.ptr, key, klen) == 0)
+            return &args->via.map.ptr[i].val;
+    }
+    return NULL;
+}
+
+/* Returns a NUL-terminated copy of a string arg, or NULL. */
+static char *op_arg_str(const msgpack_object *args, const char *key) {
+    const msgpack_object *v = op_arg_find(args, key);
+    if (!v || v->type != MSGPACK_OBJECT_STR)
+        return NULL;
+    char *s = malloc(v->via.str.size + 1);
+    if (!s)
+        return NULL;
+    memcpy(s, v->via.str.ptr, v->via.str.size);
+    s[v->via.str.size] = '\0';
+    return s;
+}
+
+static void op_pack_str(msgpack_sbuffer *data, const char *s, size_t len) {
+    msgpack_packer pk;
+    msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+    msgpack_pack_str(&pk, len);
+    msgpack_pack_str_body(&pk, s, len);
+}
+
+/* ---- op implementations ---- */
+
+/* Wrap a task_* getter whose output is text: pack it as a msgpack str. */
+#define OP_STR_TASK(op_name, task_sym)                                    \
+    static int op_##op_name(git_repository *repo, msgpack_object *args,   \
+                            msgpack_sbuffer *data) {                      \
+        (void)args;                                                      \
+        STR_CLEANUP kstring_t *out = str_create(NULL, 0);                 \
+        int rc = task_sym(repo, out, NULL);                               \
+        if (rc < 0)                                                       \
+            return rc;                                                    \
+        op_pack_str(data, out->s ? out->s : "", out->l);                  \
+        return 0;                                                         \
+    }
+
+OP_STR_TASK(status,              task_status_porcelain_z)
+OP_STR_TASK(diff_worktree,       task_diff_patch)
+OP_STR_TASK(diff_staged,         task_staged)
+OP_STR_TASK(branches,            task_branch_list)
+OP_STR_TASK(logs,                task_log)
+OP_STR_TASK(stash,               task_stash_oid)
+OP_STR_TASK(worktrees,           task_worktrees_porcelain)
+OP_STR_TASK(untracked_config,    task_config_show_untracked)
+OP_STR_TASK(config_list,         task_config_list_z)
+OP_STR_TASK(head_subject,        task_head_subject)
+OP_STR_TASK(symbolic_head,       task_symbolic_ref_short_head)
+OP_STR_TASK(rev_short_head,      task_rev_parse_short_head)
+OP_STR_TASK(rev_by_idx,          task_rev_parse_verify)
+OP_STR_TASK(origin_head,         task_origin_head)
+OP_STR_TASK(tag_master,          task_tag_master)
+OP_STR_TASK(tag_origin_master,   task_tag_origin_master)
+OP_STR_TASK(tag_origin_head,     task_tag_origin_head)
+OP_STR_TASK(upstream_branch_master, task_upstream_branch_master)
+OP_STR_TASK(describe,            task_tag_desc)
+OP_STR_TASK(describe_head,       task_tag_desc_if_match)
+
+static int op_rev_head(git_repository *repo, msgpack_object *args,
+                       msgpack_sbuffer *data) {
+    (void)args;
+    char oid_str[GIT_OID_MAX_HEXSIZE + 1];
+    int rc = git_rev_head(repo, oid_str);
+    if (rc < 0)
+        return rc;
+    op_pack_str(data, oid_str, strlen(oid_str));
+    return 0;
+}
+
+static int op_rev_parse(git_repository *repo, msgpack_object *args,
+                        msgpack_sbuffer *data) {
+    char *spec = op_arg_str(args, "spec");
+    if (!spec)
+        return -1;
+    GIT_OBJECT_CLEANUP git_object *obj = NULL;
+    int rc = git_revparse_single(&obj, repo, spec);
+    free(spec);
+    GH_CHECK_RET(rc, "git_revparse_single");
+    char hex[GIT_OID_MAX_HEXSIZE + 1];
+    git_oid_tostr(hex, sizeof(hex), git_object_id(obj));
+    op_pack_str(data, hex, strlen(hex));
+    return 0;
+}
+
+static int op_config_get(git_repository *repo, msgpack_object *args,
+                         msgpack_sbuffer *data) {
+    char *key = op_arg_str(args, "key");
+    if (!key)
+        return -1;
+    GIT_CONFIG_CLEANUP git_config *config = NULL;
+    int rc = git_repository_config(&config, repo);
+    GH_CHECK_RET(rc, "git_repository_config");
+    git_buf value = GIT_BUF_INIT;
+    rc = git_config_get_string_buf(&value, config, key);
+    free(key);
+    if (rc == GIT_ENOTFOUND) {
+        git_buf_dispose(&value);
+        git_error_clear();
+        msgpack_packer pk;
+        msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+        msgpack_pack_nil(&pk);
+        return 0;
+    }
+    GH_CHECK_RET(rc, "git_config_get_string_buf");
+    op_pack_str(data, value.ptr, value.size);
+    git_buf_dispose(&value);
+    return 0;
+}
+
+static int op_branch_upstream(git_repository *repo, msgpack_object *args,
+                              msgpack_sbuffer *data) {
+    char *branch = op_arg_str(args, "branch");
+    if (!branch)
+        return -1;
+    STR_CLEANUP kstring_t *out = str_create(NULL, 0);
+    int rc = get_upstream_branch(repo, branch, out);
+    free(branch);
+    if (rc == GIT_ENOTFOUND) {
+        git_error_clear();
+        msgpack_packer pk;
+        msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+        msgpack_pack_nil(&pk);
+        return 0;
+    }
+    if (rc < 0)
+        return rc;
+    op_pack_str(data, out->s ? out->s : "", out->l);
+    return 0;
+}
+
+static int op_upstream_subj(git_repository *repo, msgpack_object *args,
+                            msgpack_sbuffer *data) {
+    char *target = op_arg_str(args, "target");
+    if (!target)
+        return -1;
+    STR_CLEANUP kstring_t *out = str_create(NULL, 0);
+    int rc = task_upstream_subj(repo, out, target);
+    free(target);
+    if (rc == GIT_ENOTFOUND) {
+        git_error_clear();
+        msgpack_packer pk;
+        msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+        msgpack_pack_nil(&pk);
+        return 0;
+    }
+    if (rc < 0)
+        return rc;
+    op_pack_str(data, out->s ? out->s : "", out->l);
+    return 0;
+}
+
+static const magit_op_t g_ops[] = {
+    {"status",                op_status},
+    {"diff-worktree",         op_diff_worktree},
+    {"diff-staged",           op_diff_staged},
+    {"branches",              op_branches},
+    {"logs",                  op_logs},
+    {"stash",                 op_stash},
+    {"worktrees",             op_worktrees},
+    {"untracked-config",      op_untracked_config},
+    {"config-list",           op_config_list},
+    {"head-subject",          op_head_subject},
+    {"symbolic-head",         op_symbolic_head},
+    {"rev-short-head",        op_rev_short_head},
+    {"rev-by-idx",            op_rev_by_idx},
+    {"origin-head",           op_origin_head},
+    {"tag-master",            op_tag_master},
+    {"tag-origin-master",     op_tag_origin_master},
+    {"tag-origin-head",       op_tag_origin_head},
+    {"upstream-branch-master", op_upstream_branch_master},
+    {"describe",              op_describe},
+    {"describe-head",         op_describe_head},
+    {"rev-head",              op_rev_head},
+    {"rev-parse",             op_rev_parse},
+    {"config-get",            op_config_get},
+    {"branch-upstream",       op_branch_upstream},
+    {"upstream-subj",         op_upstream_subj},
+};
+
+static const magit_op_t *op_find(const char *name) {
+    for (size_t i = 0; i < sizeof(g_ops) / sizeof(g_ops[0]); i++)
+        if (strcmp(g_ops[i].name, name) == 0)
+            return &g_ops[i];
+    return NULL;
+}
+
+static void op_worker(uv_work_t *req) {
+    op_req_T *d = req->data;
+    git_repository *repo = NULL;
+    uint64_t t0 = gh_now_ms();
+
+    int open_ret = git_repository_open_ext(&repo, d->repo_path->s, 0, NULL);
+    if (open_ret < 0) {
+        GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_ERROR, open_ret,
+                          "git_repository_open_ext(%s) for op %s",
+                          d->repo_path->s, d->op);
+        d->result = open_ret;
+        return;
+    }
+
+    msgpack_unpacked args;
+    msgpack_unpacked_init(&args);
+    msgpack_object *argobj = NULL;
+    if (d->args_len > 0 &&
+        msgpack_unpack_next(&args, (const char *)d->args, d->args_len,
+                            NULL) == MSGPACK_UNPACK_SUCCESS)
+        argobj = &args.data;
+
+    const magit_op_t *op = op_find(d->op);
+    if (!op) {
+        snprintf(d->err, sizeof(d->err), "unknown op '%s'", d->op);
+        d->result = -1;
+    } else {
+        msgpack_sbuffer_init(&d->data);
+        d->result = op->fn(repo, argobj, &d->data);
+        if (d->result < 0)
+            snprintf(d->err, sizeof(d->err), "op '%s' failed rc=%d",
+                     d->op, d->result);
+    }
+
+    msgpack_unpacked_destroy(&args);
+    git_repository_free(repo);
+    GH_LOG_DEBUG("op %s: rc=%d in %" PRIu64 " ms", d->op, d->result,
+                 gh_now_ms() - t0);
+}
+
+static void after_op(uv_work_t *req, int status) {
+    OP_REQ_CLEANUP op_req_T *d = req->data;
+    if (status != 0) {
+        GH_LOG_ERROR("request %" PRIu64 ": op work did not complete: %s (%d)",
+                     d->id, uv_strerror(status), status);
+        msgpack_handler_send_error(d->id, "worker aborted");
+        return;
+    }
+    if (d->result < 0) {
+        msgpack_handler_send_error(d->id,
+                                   d->err[0] ? d->err : "op failed");
+        return;
+    }
+    msgpack_handler_send_op_result(d->id, 1, d->data.data, d->data.size);
+}
+
+int git_handler_queue_op(uv_loop_t *loop, uint64_t id, const char *op,
+                         unsigned char *args, size_t args_len,
+                         kstring_t *pwd) {
+    OP_REQ_CLEANUP op_req_T *d = calloc(1, sizeof(*d));
+    if (!d) {
+        GH_LOG_ERROR("request %" PRIu64 ": op calloc failed", (uint64_t)id);
+        msgpack_handler_send_error(id, "out of memory");
+        return -1;
+    }
+    d->id = id;
+    d->op = strdup(op);
+    d->args = args;
+    d->args_len = args_len;
+    d->pwd = pwd;
+    d->result = -1;
+
+    if (!g_repo) {
+        GH_LOG_ERROR("request %" PRIu64 ": no repository is open", (uint64_t)id);
+        msgpack_handler_send_error(id, "no repository open");
+        return -1;
+    }
+    const char *repo_path = git_repository_workdir(g_repo);
+    if (!repo_path)
+        repo_path = git_repository_path(g_repo);
+    if (!repo_path) {
+        GH_LOG_ERROR("request %" PRIu64 ": repository has no usable path",
+                     (uint64_t)id);
+        msgpack_handler_send_error(id, "repository has no usable path");
+        return -1;
+    }
+    d->repo_path = str_create(repo_path, strlen(repo_path));
+    d->req.data = d;
+    int ret = uv_queue_work(loop, &d->req, op_worker, after_op);
+    if (ret == 0) {
+        xfer(d); /* until after_op */
+    } else {
+        GH_LOG_ERROR("request %" PRIu64 ": uv_queue_work failed: %s (%d)",
+                     (uint64_t)id, uv_strerror(ret), ret);
+        msgpack_handler_send_error(id, "failed to queue request");
+    }
+    return ret;
+}

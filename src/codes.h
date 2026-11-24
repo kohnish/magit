@@ -10,6 +10,8 @@ enum MSGKEY {
     MSGKEY_ID_UINT = 0,
     MSGKEY_CMD_UINT,
     MSGKEY_PWD_STR,
+    MSGKEY_OP_STR,
+    MSGKEY_ARGS_MAP,
 };
 
 enum CMD {

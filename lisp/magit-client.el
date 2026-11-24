@@ -194,26 +194,58 @@ error on timeout or if the server process dies."
   (let* ((root (expand-file-name (or root default-directory)))
          (process (magit-server-start root))
          (response nil)
-         (done nil)
-         (deadline (+ (float-time) (or timeout 10))))
+         (done nil))
     (magit-server-send-async
      root
      (make-magit-status-msg :cmd-id (or cmd-id 1)
                             :default-dir (or pwd root))
      (lambda (msg) (setq response msg done t)))
-    (while (and (not done)
+    (magit-server--wait-for-response
+     process root (lambda () (cons response done)) timeout)))
+
+(defun magit-server--wait-for-response (process root get-state timeout)
+  "Shared wait loop for `magit-server-request*' functions.
+PROCESS is the server process, ROOT the repo root, GET-STATE a
+thunk returning (RESPONSE . DONE) where DONE is non-nil once a
+reply arrived, and TIMEOUT the timeout in seconds."
+  (let ((deadline (+ (float-time) (or timeout 10))))
+    (while (and (not (cdr (funcall get-state)))
                 (process-live-p process)
                 (< (float-time) deadline))
       (accept-process-output process 0.05))
-    (cond
-     ((and done response
-           (cdr (assq magit-info-error-enum response)))
-      (error "magit-server error: %s"
-             (cdr (assq magit-info-error-enum response))))
-     (done response)
-     ((not (process-live-p process))
-      (error "magit-server for %s died while waiting for a reply" root))
-     (t
-      (error "magit-server request timed out after %s seconds" timeout)))))
+    (let ((response (car (funcall get-state))))
+      (cond
+       ((and (cdr (funcall get-state)) response
+             (cdr (assq magit-info-error-enum response)))
+        (error "magit-server error: %s"
+               (cdr (assq magit-info-error-enum response))))
+       ((cdr (funcall get-state)) response)
+       ((not (process-live-p process))
+        (error "magit-server for %s died while waiting for a reply" root))
+       (t
+        (error "magit-server request timed out after %s seconds" timeout))))))
+
+(defun magit-server-request-op (op &optional args pwd timeout)
+  "Send an OP request to magit-server and wait for the reply.
+OP is a string naming a server operation (e.g. \"status\", \"logs\",
+\"rev-parse\").  ARGS is an alist of additional arguments encoded as
+a msgpack map (e.g. '((\"spec\" . \"HEAD\"))).  PWD defaults to
+`default-directory', TIMEOUT is in seconds and defaults to 10.
+Return the decoded msgpack `data' value of the response, or signal
+an error on failure."
+  (let* ((root (expand-file-name default-directory))
+         (process (magit-server-start root))
+         (response nil)
+         (done nil))
+    (magit-server-send-async
+     root
+     (append (list (cons 3 op)
+                   (cons 2 (or pwd root)))
+             (when args (list (cons 4 args))))
+     (lambda (msg) (setq response msg done t)))
+    (let ((response (magit-server--wait-for-response
+                     process root (lambda () (cons response done))
+                     timeout)))
+      (cdr (assq 2 response)))))
 
 (provide 'magit-client)

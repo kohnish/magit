@@ -98,18 +98,33 @@ Current: one `CMD_GIT_STATUS` request → eagerly computed 28-key response map
 
 Target:
 
-- [ ] Request = `{id, op, args-map}`. Response = `{id, ok, data}` where `data`
-      is op-specific structured msgpack (arrays/maps), **not** porcelain text.
-      Elisp formats/displays; this eliminates all quoting/format-drift issues.
-- [ ] Replace `enum CMD` + positional `tasks[]` array with an op table:
-      `{name, handler, flags}` — adding an op = one function + one row.
+Progress (first pass landed):
+
+- [x] Request = `{id, op, args-map}`. Response = `{id, ok, data}`.
+      Implemented in `codes.h`/`msgpack_handler.c`/`dispatch.c`
+      (`git_handler_queue_op`, `g_ops[]` table, `magit-server-request-op`).
+      Legacy `cmd=1` bundle still works unchanged.
+- [x] Op table: `{name, handler}` rows in `dispatch.c`; adding an op =
+      one function + one row (`OP_STR_TASK` macro for text-returning
+      task getters). `flags` not needed yet — revisit if some ops must
+      run inline vs. on the pool.
+- [ ] `data` is op-specific structured msgpack (arrays/maps), **not**
+      porcelain text. *Current state: ops wrap the existing `task_*`
+      getters and return their raw text as a msgpack str — correct but
+      not yet structured. Upgrade per-op as elisp consumers migrate.*
 - [ ] Status entries return as structured records
       `{x, y, path, old_path?}` instead of `-z` porcelain strings.
-- [ ] First ops to port (read-only, hot paths):
-      `status`, `diff-worktree`, `diff-staged`, `log`, `branches`,
-      `stash-list`, `config-get`, `rev-parse`, `describe`, `upstream`.
-- [ ] Elisp: extend `magit-client.el` with per-op send functions; keep the
-      `git-info`-nil → git-CLI fallback in each `magit-*` accessor.
+- [x] First ops ported (all return text today; structured upgrade TBD):
+      `status`, `diff-worktree`, `diff-staged`, `logs`, `branches`,
+      `stash`, `worktrees`, `untracked-config`, `config-list`,
+      `head-subject`, `symbolic-head`, `rev-short-head`, `rev-by-idx`,
+      `origin-head`, `tag-*`, `describe*`, `rev-head`, `rev-parse`,
+      `config-get`, `branch-upstream`, `upstream-subj`.
+      (`stash-list`/`upstream` covered by `stash`/`branch-upstream`/
+      `upstream-subj`; add list/upstream variants when consumers need them.)
+- [x] Elisp: `magit-server-request-op` in `magit-client.el` sends
+      `{3: op, 4: args-alist}` and returns the decoded `data` value;
+      signals on the error key like `magit-server-request`.
 
 ## Phase 3 — concurrency
 
