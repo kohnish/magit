@@ -2,7 +2,16 @@ set(src
     magit_server.c
     msgpack_handler.c
     util.c
-    git_handler.c
+    dispatch.c
+    repo.c
+    common.c
+    log.c
+    ops/log.c
+    ops/refs.c
+    ops/status.c
+    ops/diff.c
+    ops/stash.c
+    ops/config.c
 )
 
 set(lib
@@ -56,6 +65,10 @@ target_compile_options(${proj_name} PRIVATE
 
 target_include_directories(${proj_name} SYSTEM PRIVATE
     ${inc}
+)
+
+target_include_directories(${proj_name} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 target_link_libraries(${proj_name}
