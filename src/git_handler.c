@@ -2232,12 +2232,13 @@ static void after_git_root(uv_work_t *req, int status) {
     if (status != 0) {
         GH_LOG_ERROR("request %" PRIu64 ": work did not complete: %s (%d)",
                      data->id, uv_strerror(status), status);
+        msgpack_handler_send_error(data->id, "worker aborted");
         return;
     }
     GH_LOG_DEBUG("request %" PRIu64 ": after_git_root called, result=%d", data->id, data->result);
     if (data->result < 0) {
-        GH_LOG_WARN("request %" PRIu64 ": worker reported failure, dropping request "
-                    "(no response sent)", data->id);
+        GH_LOG_WARN("request %" PRIu64 ": worker reported failure", data->id);
+        msgpack_handler_send_error(data->id, "worker failed");
         return;
     }
     magit_res_T res = {
@@ -2268,7 +2269,7 @@ static void after_git_root(uv_work_t *req, int status) {
         .tag_origin_master = data->tag_origin_master,
         .origin_head = data->origin_head,
         .tag_origin_head = data->tag_origin_head,
-        .upstream_branch = data->upstream_branch,
+        .upstream_branch_master = data->upstream_branch_master,
     };
     GH_LOG_DEBUG("request %" PRIu64 ": sending response", data->id);
     msgpack_handler_send(&res);
@@ -2280,6 +2281,7 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     GIT_ROOT_REQUEST_CLEANUP git_root_req_T *data = calloc(1, sizeof(*data));
     if (!data) {
         GH_LOG_ERROR("request %" PRIu64 ": calloc(%zu) failed", (uint64_t)id, sizeof(*data));
+        msgpack_handler_send_error(id, "out of memory");
         return -1;
     }
     data->pwd = pwd;
@@ -2288,6 +2290,7 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     if (!g_repo) {
         GH_LOG_ERROR("request %" PRIu64 ": no repository is open "
                      "(git_handler_repo_init not called or failed)", (uint64_t)id);
+        msgpack_handler_send_error(id, "no repository open");
         return -1;
     }
     const char *repo_path = git_repository_workdir(g_repo);
@@ -2295,6 +2298,7 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
         repo_path = git_repository_path(g_repo);
     if (!repo_path) {
         GH_LOG_ERROR("request %" PRIu64 ": repository has no usable path", (uint64_t)id);
+        msgpack_handler_send_error(id, "repository has no usable path");
         return -1;
     }
     data->repo_path = str_create(repo_path, strlen(repo_path));
@@ -2310,6 +2314,7 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     } else {
         GH_LOG_ERROR("request %" PRIu64 ": uv_queue_work failed: %s (%d)", (uint64_t)id,
                      uv_strerror(ret), ret);
+        msgpack_handler_send_error(id, "failed to queue request");
     }
     return ret;
 }

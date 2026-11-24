@@ -5,6 +5,7 @@
 #include <msgpack/object.h>
 #include <msgpack/sbuffer.h>
 #include <stdint.h>
+#include <string.h>
 #include <uv.h>
 #include "msgpack_handler.h"
 #include "git_handler.h"
@@ -131,6 +132,32 @@ int msgpack_handler_send(magit_res_T *res) {
     return 0;
 }
 
+int msgpack_handler_send_error(uint64_t id, const char *msg) {
+    msgpack_sbuffer buf;
+    msgpack_sbuffer_init(&buf);
+    msgpack_packer packer;
+    msgpack_packer_init(&packer, &buf, msgpack_sbuffer_write);
+    msgpack_pack_map(&packer, 2);
+    msgpack_pack_int(&packer, MAGIT_RES_KEY_ID);
+    msgpack_pack_uint64(&packer, id);
+    msgpack_pack_int(&packer, MAGIT_RES_KEY_ERROR);
+    msgpack_pack_str(&packer, strlen(msg));
+    msgpack_pack_str_body(&packer, msg, strlen(msg));
+
+    uint32_t len = (uint32_t)buf.size;
+    uint8_t header[4] = {
+        (uint8_t)((len >> 24) & 0xff),
+        (uint8_t)((len >> 16) & 0xff),
+        (uint8_t)((len >> 8) & 0xff),
+        (uint8_t)(len & 0xff)
+    };
+    fwrite(header, 1, sizeof(header), stdout);
+    fwrite(buf.data, 1, buf.size, stdout);
+    fflush(stdout);
+    msgpack_sbuffer_destroy(&buf);
+    return 0;
+}
+
 int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
 
     MSG_UNPACKED_CLEANUP msgpack_unpacked result;
@@ -183,12 +210,20 @@ int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
     // fprintf(fp, "WIP: received %lu\n", id);
     // fclose(fp);
 
-    if (id != 0 && cmd != 0) {
-        switch ((enum CMD)cmd) {
-            case CMD_GIT_STATUS:
-                git_handler_queue_git_status(loop, id, xfer(pwd));
-                break;
-            }
+    if (id == 0) {
+        return ERR_UNEXPECTED_MSG;
     }
+    if (cmd == 0) {
+        msgpack_handler_send_error(id, "missing cmd");
+        return ERR_UNEXPECTED_MSG;
+    }
+
+    switch ((enum CMD)cmd) {
+    case CMD_GIT_STATUS:
+        git_handler_queue_git_status(loop, id, xfer(pwd));
+        return 0;
+    }
+
+    msgpack_handler_send_error(id, "unknown cmd");
     return ERR_UNEXPECTED_MSG;
 }

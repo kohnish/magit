@@ -557,7 +557,12 @@ Type \\[magit-commit] to create a commit.
 ;; ;;;###autoload
 (defun magit-status-setup-buffer-new (git-root)
   (require 'magit-client)
-  (magit-status-req git-root #'magit-status-setup-buffer-cb))
+  (magit-status-req
+   git-root
+   (lambda (git-info)
+     (if (magit-info-get magit-info-error-enum git-info)
+         (magit-status-setup-buffer git-root)
+       (magit-status-setup-buffer-cb git-info)))))
 
 (defun magit-status-refresh-buffer ()
   (magit-git-exit-code "update-index" "--refresh")

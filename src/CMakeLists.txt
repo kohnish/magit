@@ -1,20 +1,9 @@
-configure_file(vim9_fuzzy_env.h.in ${PROJECT_BINARY_DIR}/include/vim9_fuzzy_env.h)
-
 set(src
     magit_server.c
     msgpack_handler.c
     util.c
     git_handler.c
-    # search_helper.c
-    # timer.c
 )
-
-if(NOT WIN32)
-    # list(APPEND src
-    #     yank.c
-    #     grep.c
-    # )
-endif()
 
 set(lib
     klib

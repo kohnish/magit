@@ -71,7 +71,9 @@ enum MAGIT_RES_KEY {
     MAGIT_RES_KEY_ORIGIN_HEAD,
     MAGIT_RES_KEY_TAG_ORIGIN_HEAD,
     MAGIT_RES_KEY_UPSTREAM_BRANCH_MASTER,
+    MAGIT_RES_KEY_ERROR,
 };
 
 int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len);
 int msgpack_handler_send(magit_res_T *res);
+int msgpack_handler_send_error(uint64_t id, const char *msg);

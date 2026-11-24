@@ -18,6 +18,11 @@
                     (logand len #xff))))
       (string-as-unibyte (concat prefix payload)))))
 
+(defconst magit-info-error-enum 29
+  "Response key carrying an error message instead of git-info fields.
+Sent by magit-server when a request cannot be fulfilled; the map then
+contains only the request id (key 0) and this key.")
+
 (defvar magit-server-program
   (let ((candidates
          (delq nil
@@ -201,6 +206,10 @@ error on timeout or if the server process dies."
                 (< (float-time) deadline))
       (accept-process-output process 0.05))
     (cond
+     ((and done response
+           (cdr (assq magit-info-error-enum response)))
+      (error "magit-server error: %s"
+             (cdr (assq magit-info-error-enum response))))
      (done response)
      ((not (process-live-p process))
       (error "magit-server for %s died while waiting for a reply" root))

@@ -41,16 +41,28 @@ exotic queries stay on the git CLI via the existing `magit-git-*` path (the
       `magit-get-upstream-branch-v2`/`-master`, `magit-upstream-subj` map
       `""` to nil. Empty diff strings no longer render bogus `(t)`
       sections (`magit-diff.el` guards).
-- [ ] Send an error response (or timeout on the elisp side) when
-      `after_git_root` drops a request — today the callback leaks and the
-      status buffer silently never opens.
+- [x] Send an error response when a request would be dropped:
+      `msgpack_handler_send_error(id, msg)` packs `{0: id, 29: msg}`
+      (`MAGIT_RES_KEY_ERROR` / `magit-info-error-enum`). Sent for unknown
+      or missing cmd, queue failures, worker abort/failure, and missing
+      repo. `magit-server-request` signals on key 29;
+      `magit-status-setup-buffer-new` falls back to the git-CLI path.
+      Also fixed `after_git_root` never populating
+      `upstream_branch_master` (key 28 was always empty).
 - [~] `magit-client.el`: `magit-server-program` defcustom replaces the
       hardcoded `cmake-build-debug` path (env `MAGIT_SERVER` →
       package-relative → PATH). Still missing: fallback when the server
       binary cannot be started at all.
-- [ ] Delete or fix dead files: `src/queue_work.c` (does not compile),
-      `src/stub_queue_work.c`, unused `src/{grep,yank,mru,search_helper,timer,json_msg_handler}.c`.
-- [ ] `msgpack_handler_recv` returns `ERR_UNEXPECTED_MSG` even on success.
+- [x] Delete or fix dead files: removed all uncompiled vim9-fuzzy
+      leftovers (`fuzzy`, `grep`, `yank`, `mru`, `search_helper`,
+      `timer`, `json_msg_handler`, `queue_work`, `stub_queue_work`,
+      `str_pool`, `vim9-fuzzy.c`, `test-vim9-fuzzy.cxx`,
+      `vim9_fuzzy_env.h.in`) and their commented-out CMakeLists
+      references. `src/` now builds only `magit_server.c`,
+      `msgpack_handler.c`, `util.c`, `git_handler.c` (+ `platform.h`).
+- [x] `msgpack_handler_recv` returns `ERR_UNEXPECTED_MSG` even on success —
+      now returns 0 on dispatch, `ERR_UNEXPECTED_MSG` only for
+      malformed/unknown requests (which also get an error response).
 
 ## Phase 1 — mechanical C cleanup (no behavior change)
 
