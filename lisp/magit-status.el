@@ -557,12 +557,16 @@ Type \\[magit-commit] to create a commit.
 ;; ;;;###autoload
 (defun magit-status-setup-buffer-new (git-root)
   (require 'magit-client)
-  (magit-status-req
-   git-root
-   (lambda (git-info)
-     (if (magit-info-get magit-info-error-enum git-info)
-         (magit-status-setup-buffer git-root)
-       (magit-status-setup-buffer-cb git-info)))))
+  (condition-case nil
+      (magit-status-req
+       git-root
+       (lambda (git-info)
+         (if (magit-info-get magit-info-error-enum git-info)
+             (magit-status-setup-buffer git-root)
+           (magit-status-setup-buffer-cb git-info))))
+    (error
+     ;; Server binary missing or failed to start: use the git-CLI path.
+     (magit-status-setup-buffer git-root))))
 
 (defun magit-status-refresh-buffer ()
   (magit-git-exit-code "update-index" "--refresh")

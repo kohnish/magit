@@ -54,10 +54,11 @@ exotic queries stay on the git CLI via the existing `magit-git-*` path (the
       `magit-status-setup-buffer-new` falls back to the git-CLI path.
       Also fixed `after_git_root` never populating
       `upstream_branch_master` (key 28 was always empty).
-- [~] `magit-client.el`: `magit-server-program` defcustom replaces the
-      hardcoded `cmake-build-debug` path (env `MAGIT_SERVER` →
-      package-relative → PATH). Still missing: fallback when the server
-      binary cannot be started at all.
+- [x] `magit-client.el`: `magit-server-program` defcustom (env
+      `MAGIT_SERVER` → package-relative → `~/.emacs.d/elpa/magit/...`
+      fallback). `magit-status-setup-buffer-new` wraps the request in
+      `condition-case` and falls back to `magit-status-setup-buffer`
+      (git CLI) when the binary can't be started.
 - [x] Delete or fix dead files: removed all uncompiled vim9-fuzzy
       leftovers (`fuzzy`, `grep`, `yank`, `mru`, `search_helper`,
       `timer`, `json_msg_handler`, `queue_work`, `stub_queue_work`,
