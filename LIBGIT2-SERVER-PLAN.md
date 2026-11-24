@@ -91,7 +91,65 @@ Target:
 - [ ] Status/diff/scan ops may still fan out internally where profitable,
       but share one index/status scan instead of three independent ones.
 
-## Phase 4 — codegen for shared constants
+## Phase 4 — naming unification
+
+The codebase currently mixes several naming schemes; pick one per layer
+and rename mechanically (no behavior change). Do this *after* the file
+split (Phase 1) and protocol redesign (Phase 2) so renames don't collide
+with structural moves.
+
+C side (`src/`):
+
+- [ ] File names: `git_handler.c` → split per Phase 1; remaining flat
+      files use inconsistent styles (`msgpack_handler.c`, `json_msg_handler.c`,
+      `queue_work.c`). Pick `<module>.c/.h` pairs, drop `_handler` where it
+      adds nothing (`msgpack.c`? or keep `msgpack_handler` consistently —
+      decide once).
+- [ ] Function prefixes are inconsistent: `get_*` (`get_log`,
+      `get_status_porcelain_z`, `get_staged`, `get_diff_patch`),
+      `task_*` wrappers, `git_*` (`git_rev_head`, `git_config_list_z`,
+      `git_head_subject`), `list_*` (`list_worktrees_porcelain`),
+      `magit_*`/`gh_*`/`GH_*`. Standardize on one prefix per module
+      (e.g. `status_*`, `diff_*`, `log_*`, `refs_*`) with `gh_` reserved
+      for logging helpers.
+- [ ] `gh_` vs `GH_`: lowercase for functions (`gh_log`, `gh_now_ms`),
+      uppercase only for macros/types (`GH_LOG_*`, `GH_CHECK_*`) — mostly
+      already true; enforce in review.
+- [ ] Request/response struct fields: `magit_res_T`, `git_root_req_T`,
+      `kstring_t *` members named after wire keys (`head_log_line`,
+      `rev_by_idx`). Align member names with the Phase 2 op/response
+      schema names so `msgpack_handler.c` packing order is self-evident.
+- [ ] `MAGIT_RES_KEY_*` enum in `codes.h`/`msgpack_handler.h` vs elisp
+      `magit-info-*-enum` constants: after Phase 2 codegen these should
+      share generated names (e.g. `MAGIT_KEY_STATUS` ↔
+      `magit-key-status`), not hand-maintained parallel lists.
+
+Elisp side (`lisp/`):
+
+- [ ] The `-new` / `-v2` / `-cb` suffixes are placeholders:
+      `magit-status-setup-buffer-cb`, `magit-setup-buffer-internal-new`,
+      `magit-get-current-branch-v2`, `magit-rev-by-idx`'s git-info arg,
+      `magit--insert-log-for-status`, `magit--git-wash-*` (logs/diff-lines/
+      staged). Once the server path is the primary one, rename to the
+      canonical name and keep the git-CLI variant as the fallback
+      (e.g. `magit-insert-unstaged-changes` dispatches internally on
+      `git-info-for-hooks` instead of parallel `*-new` functions).
+- [ ] `git-info` / `git-info-for-hooks`: `git-info-for-hooks` is a
+      dynamic variable set only during buffer setup — rename to
+      `magit--server-info` (or similar) and document the binding scope;
+      `magit-info-get` → `magit-server-info-get` for symmetry.
+- [ ] `magit-info-*-enum` constants (1–28 in `magit-status.el`) are
+      positional wire keys — after Phase 4 codegen they become generated;
+      consider replacing the numeric enums entirely with keyword keys
+      (`:status`, `:diff`) if msgpack maps support them cheaply.
+- [ ] `magit-server-*` prefix in `magit-client.el` is fine; ensure new
+      per-op senders follow `magit-server-request-<op>` naming.
+
+Ordering note: do renames in dedicated commits *after* each structural
+phase lands, so `git log -M`/`git blame` stays readable. Mechanical
+renames only — no opportunistic refactors in the same commit.
+
+## Phase 5 — codegen for shared constants
 
 - [ ] Single source of truth for protocol constants (op names, response keys,
       error codes). Generate `src/codes.h` via CMake `configure_file` or a
@@ -100,7 +158,7 @@ Target:
       two sides cannot drift.
 - [ ] `codes.h` is currently checked in and hand-edited — make it generated.
 
-## Phase 5 — elisp-side perf
+## Phase 6 — elisp-side perf
 
 - [ ] `magit-server-filter`: stop `(concat buffer chunk)` per chunk
       (quadratic). Accumulate chunks in a list / unibyte buffer, parse when a
