@@ -7,8 +7,13 @@ exotic queries stay on the git CLI via the existing `magit-git-*` path (the
 
 ## Phase 0 — correctness fixes (before any refactor)
 
-- [ ] `git_handler.c` `get_status_porcelain_z`: emit C-quoted paths per
-      `core.quotePath` (or switch to structured response — see Phase 2).
+- [x] ~~`get_status_porcelain_z`: emit C-quoted paths~~ — verified
+      unnecessary: `git status --porcelain -z` emits raw unquoted paths
+      (that is the point of `-z`), and the server output is
+      byte-identical for quotes/newlines/spaces/non-ASCII (tested).
+      Remaining edge case: filenames that are not valid UTF-8 —
+      msgpack `str` requires UTF-8; revisit with structured responses
+      in Phase 2 (raw bytes or surrogateescape).
 - [x] Emit real porcelain conflict codes (`DD`, `AU`, `UD`, `UA`, `DU`, `AA`,
       `UU`) — done via index stage lookup (`git_index_get_bypath` stages
       1/2/3), verified against `git status --porcelain` for UU/AA/DU cases.
