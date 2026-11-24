@@ -20,15 +20,27 @@ exotic queries stay on the git CLI via the existing `magit-git-*` path (the
 - [x] `logs`/`head_log_line` format parity: `%h` abbrev via
       `git_object_short_id`, `%D` decorations matching
       `--decorate=full` (HEAD -> refs/heads/X, `tag: refs/tags/X`,
-      reverse-refname order), `GIT_SORT_TOPOLOGICAL` fixes equal-timestamp
-      ordering. `magit--git-wash-logs` no longer appends a stray newline.
+      reverse-refname order; non-HEAD symrefs listed by name only,
+      HEAD's target branch not double-listed). `logs` verified
+      byte-identical to `git log --decorate=full` on linux.git.
+      `magit--git-wash-logs` no longer appends a stray newline.
+- [x] **Never call `git_revwalk_sorting`**: any sort mode sets
+      `walk->limited`, making libgit2 eagerly traverse the entire
+      reachable history before emitting (~1.5M commits / 20–47s on
+      linux.git vs 4ms for `git log`). The default unsorted walk is
+      lazy and date-ordered — keep it that way.
+- [x] `tag_desc`: `git describe --long --tags HEAD` via
+      `run_git_capture` (git CLI). libgit2's `git_describe_commit` is
+      ~100x slower without a commit-graph (26s vs 0.3s on linux.git);
+      the previous hand-rolled version was O(commits × tags).
+      `run_git_capture` now `chdir`s into the repo workdir/gitdir.
+- [x] Add `GIT_STATUS_OPT_UPDATE_INDEX` to status options so repeated refreshes
+      get faster (index stat cache is currently never refreshed).
 - [x] Empty-string truthiness: server returns `""` for absent
       branch/upstream/subject; `magit-get-current-branch-v2`,
       `magit-get-upstream-branch-v2`/`-master`, `magit-upstream-subj` map
       `""` to nil. Empty diff strings no longer render bogus `(t)`
       sections (`magit-diff.el` guards).
-- [ ] Add `GIT_STATUS_OPT_UPDATE_INDEX` to status options so repeated refreshes
-      get faster (index stat cache is currently never refreshed).
 - [ ] Send an error response (or timeout on the elisp side) when
       `after_git_root` drops a request — today the callback leaks and the
       status buffer silently never opens.

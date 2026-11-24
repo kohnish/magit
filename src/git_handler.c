@@ -614,6 +614,8 @@ static int run_git_capture(git_repository *repo, kstring_t *out,
     if (pid == 0) {
         close(stdout_pipe[0]);
         close(stderr_pipe[0]);
+        if (chdir(path) < 0)
+            _exit(126);
         if (dup2(stdout_pipe[1], STDOUT_FILENO) < 0 ||
             dup2(stderr_pipe[1], STDERR_FILENO) < 0)
             _exit(126);
@@ -754,6 +756,7 @@ static int collect_log_decorations(git_repository *repo,
     git_reference *ref = NULL;
     git_object *obj = NULL;
     git_oid oid;
+    char *head_target = NULL;
     int ret = 0;
 
 #define DECO_PUSH(oid_, key_, deco_)                                       \
@@ -795,6 +798,10 @@ static int collect_log_decorations(git_repository *repo,
                 ret = -1;
             }
             deco = target ? join3("HEAD -> ", "", target) : strdup("HEAD");
+            /* `git log --decorate` does not also list the branch ref
+             * that HEAD's arrow already names. */
+            if (target)
+                head_target = strdup(target);
         } else {
             ret = git_reference_peel(&obj, head, GIT_OBJECT_COMMIT);
             deco = strdup("HEAD");
@@ -830,12 +837,19 @@ static int collect_log_decorations(git_repository *repo,
         char *deco = NULL;
         char *sort_key = NULL;
 
-        /* Symbolic refs (e.g. refs/remotes/origin/HEAD) get "X -> Y". */
+        if (head_target && strcmp(name, head_target) == 0) {
+            git_reference_free(ref);
+            ref = NULL;
+            continue;
+        }
+
+        /* Symbolic refs (e.g. refs/remotes/origin/HEAD) are listed by
+         * name only — `git log --decorate` shows "X -> Y" solely for
+         * HEAD, which is handled above.  Still peel via the target. */
         if (git_reference_type(ref) == GIT_REFERENCE_SYMBOLIC) {
             const char *target = git_reference_symbolic_target(ref);
             git_reference *resolved = NULL;
-            if (target)
-                deco = join3(name, " -> ", target);
+            deco = log_ref_deco(name);
             sort_key = strdup(name);
             if (deco && target &&
                 git_reference_lookup(&resolved, repo, target) == 0) {
@@ -874,6 +888,7 @@ static int collect_log_decorations(git_repository *repo,
         ret = 0;
 
 done:
+    free(head_target);
     if (obj)
         git_object_free(obj);
     if (ref)
@@ -966,6 +981,7 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
     git_commit *commit = NULL;
     git_oid oid;
     size_t count = 0;
+    size_t walked = 0;
     int ret = 0;
     log_deco_t *decos = NULL;
     size_t deco_n = 0;
@@ -982,12 +998,17 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
     ret = git_revwalk_push_head(walker);
     GH_CHECK_GOTO(out, ret, "git_revwalk_push_head");
 
-    /* Reverse chronological, children before parents (like git log). */
-    ret = git_revwalk_sorting(walker, GIT_SORT_TIME | GIT_SORT_TOPOLOGICAL);
+    /* Do NOT call git_revwalk_sorting: any sort mode sets walk->limited,
+     * which makes libgit2 eagerly traverse the ENTIRE reachable history
+     * (limit_list) before emitting — ~1.5M commits / tens of seconds on
+     * linux.git.  The default unsorted walk is already lazy and
+     * date-ordered (parents are inserted by commit time as discovered),
+     * matching `git log`'s default order closely enough for -n30. */
     GH_CHECK_GOTO(out, ret, "git_revwalk_sorting");
 
     /* Iterate through commits */
     while ((ret = git_revwalk_next(&oid, walker)) == 0) {
+        walked++;
         if (count >= limit)
             break;
 
@@ -1049,8 +1070,12 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         count++;
     }
 
-    /* GIT_ITEROVER is expected when we've walked all commits */
-    if (ret == GIT_ITEROVER)
+    GH_LOG(GH_LOG_LEVEL_INFO, "get_log: emitted %zu, walked %zu",
+           count, walked);
+
+    /* GIT_ITEROVER is expected when we've walked all commits; ret==0
+     * means we stopped early at the limit. */
+    if (ret == GIT_ITEROVER || ret == 0)
         ret = 0;
     else
         GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_revwalk_next");
@@ -1355,6 +1380,7 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
     opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
                  GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX |
                  GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR |
+                 GIT_STATUS_OPT_UPDATE_INDEX |
                  GIT_STATUS_OPT_SORT_CASE_SENSITIVELY;
     /* untracked-files=normal: do NOT set
      * GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS -- that corresponds to
@@ -1674,133 +1700,23 @@ static int get_tag_desc_if_match(git_repository *repo, kstring_t *out) {
 }
 
 static int get_tag_desc(git_repository *repo, kstring_t *out) {
-    /* Use libgit2 to find the nearest tag to HEAD.
-     * Note: This is a simplified version of git describe --long --tags.
-     * It finds tags pointing to HEAD or recent ancestors. */
-    git_revwalk *walker = NULL;
-    git_commit *commit = NULL;
-    git_oid oid;
-    git_reference *head_ref = NULL;
-    git_object *head_obj = NULL;
-    int ret = 0;
-    size_t commits_since_tag = 0;
-    char *tag_name = NULL;
-    const size_t max_search = 1000; /* Limit search depth */
+    /* `git describe --long --tags HEAD` via the git CLI: libgit2's
+     * git_describe_commit is ~100x slower on huge repos without a
+     * commit-graph (26s vs 0.3s on linux.git), and reimplementing
+     * git's candidate selection is error-prone.  Failure (no
+     * reachable tag, or git missing) just means no description. */
+    char *argv[] = { "git", "describe", "--long", "--tags", "HEAD", NULL };
+    size_t start = out->l;
 
-    /* Get HEAD commit */
-    ret = git_repository_head(&head_ref, repo);
-    if (ret < 0) {
-        GH_LOG_DEBUG("No HEAD reference (repository may be empty)");
-        return 0; /* Not an error - empty repo */
-    }
+    if (run_git_capture(repo, out, argv) < 0)
+        return 0;
 
-    ret = git_reference_peel(&head_obj, head_ref, GIT_OBJECT_COMMIT);
-    git_reference_free(head_ref);
-    if (ret < 0) {
-        GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_reference_peel");
-        return ret;
-    }
-
-    git_object_free(head_obj);
-
-    /* Create revwalk to search for tags */
-    ret = git_revwalk_new(&walker, repo);
-    GH_CHECK_GOTO(out, ret, "git_revwalk_new");
-
-    ret = git_revwalk_push_head(walker);
-    GH_CHECK_GOTO(out, ret, "git_revwalk_push_head");
-
-    /* Walk commits to find tags */
-    while ((ret = git_revwalk_next(&oid, walker)) == 0 && commits_since_tag < max_search) {
-        ret = git_commit_lookup(&commit, repo, &oid);
-        if (ret < 0) {
-            GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_commit_lookup");
-            continue;
-        }
-
-        /* Check if this commit is tagged by iterating through all tags */
-        git_strarray tag_names = {0};
-        ret = git_tag_list(&tag_names, repo);
-        if (ret < 0) {
-            GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_tag_list");
-            git_commit_free(commit);
-            continue;
-        }
-
-        for (size_t i = 0; i < tag_names.count; i++) {
-            const char *tag_full = tag_names.strings[i];
-            git_reference *tag_ref = NULL;
-            git_tag *tag = NULL;
-            git_commit *tag_commit = NULL;
-
-            ret = git_reference_lookup(&tag_ref, repo, tag_full);
-            if (ret < 0)
-                continue;
-
-            const git_oid *tag_oid = git_reference_target(tag_ref);
-            if (!tag_oid) {
-                git_reference_free(tag_ref);
-                continue;
-            }
-
-            ret = git_tag_lookup(&tag, repo, tag_oid);
-            git_reference_free(tag_ref);
-            if (ret < 0)
-                continue;
-
-            const git_oid *tag_target = git_tag_target_id(tag);
-            ret = git_commit_lookup(&tag_commit, repo, tag_target);
-            git_tag_free(tag);
-            if (ret < 0)
-                continue;
-
-            if (git_oid_equal(git_commit_id(tag_commit), &oid)) {
-                /* Found a tag pointing to this commit */
-                const char *n = tag_full;
-                if (strncmp(n, "refs/tags/", 10) == 0)
-                    n += 10;
-                tag_name = strdup(n);
-                git_commit_free(tag_commit);
-                git_strarray_free(&tag_names);
-                goto found_tag;
-            }
-
-            git_commit_free(tag_commit);
-        }
-
-        git_strarray_free(&tag_names);
-        git_commit_free(commit);
-        commit = NULL;
-        commits_since_tag++;
-    }
-
-found_tag:
-    if (tag_name) {
-        /* Format: <tag>-<num_commits>-g<short_hash> if not exactly on tag,
-         * or just <tag> if exactly on tag */
-        if (commits_since_tag == 0) {
-            kputs(tag_name, out);
-        } else {
-            char short_hash[GIT_OID_HEXSZ + 1];
-            git_oid_tostr(short_hash, sizeof(short_hash), &oid);
-            kputs(tag_name, out);
-            kputc('-', out);
-            kputuw(commits_since_tag, out);
-            kputs("-g", out);
-            kputs(short_hash, out);
-        }
-        free(tag_name);
-    }
-
-    ret = 0; /* Not finding a tag is not an error */
-
-out:
-    if (commit)
-        git_commit_free(commit);
-    if (walker)
-        git_revwalk_free(walker);
-
-    return ret;
+    while (out->l > start &&
+           (out->s[out->l - 1] == '\n' || out->s[out->l - 1] == '\r'))
+        out->l--;
+    if (out->s)
+        out->s[out->l] = '\0';
+    return 0;
 }
 
 static int get_branch_upstream_name(git_repository *repo, const char *branch_name, kstring_t *out) {
