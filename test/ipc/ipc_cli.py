@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Send one IPC request to magit-server and print the decoded response.
 
-Usage: python3 2.py [repo] [cmd-id] [pwd] [--server PATH]
+Usage: python3 ipc_cli.py [repo] [cmd-id] [pwd] [--server PATH]
 
 Defaults: repo = cwd, cmd-id = 1 (git status), pwd = repo.
 Only cmd-id 1 is implemented by the server; other ids get no response.
@@ -9,9 +9,6 @@ Only cmd-id 1 is implemented by the server; other ids get no response.
 
 import os
 import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                "test", "ipc"))
 
 import magit_ipc as ipc
 

@@ -184,8 +184,9 @@ Integration tests exist in two harnesses (14 tests each, same scenarios):
   `equal` — including text properties. `make -C test test-ui`.
   `make -C test test-uidiff SCENARIO=<name>` prints a compact line diff
   for one scenario (`test/ui-diff.el`).
-- `1.py` = valgrind smoke test, `2.py` = one-shot IPC CLI; both use the
-  shared python client and honor `MAGIT_SERVER`.
+- `test/ipc/valgrind_smoke.py` = valgrind smoke test,
+  `test/ipc/ipc_cli.py` = one-shot IPC CLI; both use the shared python
+  client and honor `MAGIT_SERVER`.
 
 Covered states: clean, modified, staged, untracked, deleted, renamed,
 detached HEAD, merge conflict, subdirectory pwd, sequential requests,
