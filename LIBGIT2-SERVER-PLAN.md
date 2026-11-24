@@ -179,6 +179,27 @@ renames only — no opportunistic refactors in the same commit.
 - [ ] Server lifecycle: one process per repo root is fine; ensure restart on
       crash mid-request doesn't lose pending callbacks silently.
 
+## Phase 7 — cross-platform
+
+Goal: build with MinGW (`cmake/toolchains/windows.cmake`, copied from
+vim9-fuzzy pattern) with no runtime platform checks scattered in code.
+
+- [x] `platform.h` — compat shims (`gh_localtime_r`; `localtime_s` on
+      `_WIN32`). Add further shims here rather than `#ifdef` in code.
+- [x] `run_git_capture` rewritten on libuv: `uv_spawn` + `uv_pipe` stdout/
+      stderr capture, `options.cwd` instead of fork+chdir+execvp+poll+
+      waitpid. Runs its own private `uv_loop` synchronously (still called
+      from worker threads), so the signature is unchanged and `git
+      describe` stays non-blocking relative to the IPC loop.
+- [ ] pthread fan-out in `git_handler.c` (`pthread_once`,
+      `pthread_create`/`join` per request) → libuv `uv_queue_work` /
+      `call_once`. Overlaps with Phase 3 (thread pool).
+- [ ] Toolchain files: `cmake/toolchains/{windows,gcc,clang}.cmake`.
+- [ ] MinGW build attempt. Known likely blocker: OpenSSL (`ext/openssl`
+      ExternalProject uses perl `Configure`; needs `--target`/cross-prefix
+      handling). libgit2/libuv/msgpack-c should cross-build cleanly via
+      the existing toolchain mechanism.
+
 ## Verification
 
 Integration tests exist in two harnesses (14 tests each, same scenarios):

@@ -1,5 +1,6 @@
 #include "kstring.h"
 #include "msgpack_handler.h"
+#include "platform.h"
 #include "util.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -8,7 +9,6 @@
 #include <git2/sys/errors.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -17,9 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
 #include <uv.h>
 
 /* ========================================================================
@@ -110,7 +108,7 @@ static void gh_log(gh_log_level_t level, const char *func, int line,
         return;
 
     clock_gettime(CLOCK_REALTIME, &now);
-    localtime_r(&now.tv_sec, &tm);
+    gh_localtime_r(&now.tv_sec, &tm);
     strftime(ts, sizeof(ts), "%H:%M:%S", &tm);
 
     va_start(ap, fmt);
@@ -556,20 +554,78 @@ static int load_commit_graph(git_repository *repo) {
     return 0;
 }
 
-/* Git's commit-graph optimizations keep these history queries fast on large repositories. */
+/* Git's commit-graph optimizations keep these history queries fast on
+ * large repositories.  Runs GIT ARGV synchronously on a private libuv
+ * loop so it works on every platform libuv supports (no fork/execvp);
+ * the child runs with CWD set to the repo workdir (or gitdir if bare). */
+typedef struct {
+    uv_loop_t *loop;
+    uv_process_t process;
+    uv_pipe_t out_pipe;
+    uv_pipe_t err_pipe;
+    uv_buf_t out_buf;
+    uv_buf_t err_buf;
+    char out_data[8192];
+    char err_data[8192];
+    kstring_t *out;
+    char err[2048];
+    size_t err_len;
+    int exit_status;
+    int pipes_inited;
+    int spawned;
+} git_capture_t;
+
+static void git_capture_close_cb(uv_handle_t *handle) {
+    (void)handle;
+}
+
+static void git_capture_alloc(uv_handle_t *handle, size_t suggested,
+                              uv_buf_t *buf) {
+    git_capture_t *ctx = handle->data;
+    (void)suggested;
+    *buf = (handle == (uv_handle_t *)&ctx->out_pipe)
+               ? ctx->out_buf
+               : ctx->err_buf;
+}
+
+static void git_capture_read(uv_stream_t *stream, ssize_t nread,
+                             const uv_buf_t *buf) {
+    git_capture_t *ctx = stream->data;
+    if (nread > 0) {
+        if (stream == (uv_stream_t *)&ctx->out_pipe) {
+            kputsn(buf->base, (size_t)nread, ctx->out);
+        } else {
+            size_t copy = sizeof(ctx->err) - 1 - ctx->err_len;
+            if (copy > (size_t)nread)
+                copy = (size_t)nread;
+            memcpy(ctx->err + ctx->err_len, buf->base, copy);
+            ctx->err_len += copy;
+        }
+    } else if (nread == UV_EOF || nread == UV_ECONNRESET) {
+        /* Child closed this pipe: all buffered data has been delivered. */
+        uv_close((uv_handle_t *)stream, git_capture_close_cb);
+    }
+}
+
+static void git_capture_exit(uv_process_t *process, int64_t code,
+                             int signal) {
+    git_capture_t *ctx = process->data;
+    ctx->exit_status = signal ? -signal : (int)code;
+    /* Only close the process handle here.  The pipes are closed by
+     * git_capture_read once their buffered output has been drained,
+     * otherwise data written just before exit would be lost. */
+    uv_close((uv_handle_t *)&ctx->process, git_capture_close_cb);
+}
+
 static int run_git_capture(git_repository *repo, kstring_t *out,
-                           char *const argv[]) {
+                           char **argv) {
     const char *path = git_repository_workdir(repo);
     size_t output_start = out->l;
-    int stdout_pipe[2];
-    int stderr_pipe[2];
-    char error_output[2048];
-    size_t error_length = 0;
-    pid_t pid;
-    int status;
-    int ret = 0;
-    int stdout_open = 1;
-    int stderr_open = 1;
+    git_capture_t *ctx;
+    uv_loop_t loop;
+    uv_process_options_t options;
+    uv_stdio_container_t stdio[3];
+    int ret;
 
     if (!path)
         path = git_repository_path(repo);
@@ -577,137 +633,92 @@ static int run_git_capture(git_repository *repo, kstring_t *out,
         GH_LOG_ERROR("repository has no path for Git subprocess");
         return -1;
     }
-    if (pipe(stdout_pipe) < 0) {
-        GH_LOG_ERROR("pipe failed: %s", strerror(errno));
+
+    ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) {
+        GH_LOG_ERROR("calloc failed for git subprocess context");
         return -1;
     }
-    if (pipe(stderr_pipe) < 0) {
-        int saved_errno = errno;
-        close(stdout_pipe[0]);
-        close(stdout_pipe[1]);
-        GH_LOG_ERROR("pipe failed: %s", strerror(saved_errno));
+    ctx->out = out;
+
+    if (uv_loop_init(&loop) < 0) {
+        GH_LOG_ERROR("uv_loop_init failed");
+        free(ctx);
         return -1;
     }
-    if (fcntl(stdout_pipe[0], F_SETFD, FD_CLOEXEC) < 0 ||
-        fcntl(stdout_pipe[1], F_SETFD, FD_CLOEXEC) < 0 ||
-        fcntl(stderr_pipe[0], F_SETFD, FD_CLOEXEC) < 0 ||
-        fcntl(stderr_pipe[1], F_SETFD, FD_CLOEXEC) < 0) {
-        int saved_errno = errno;
-        close(stdout_pipe[0]);
-        close(stdout_pipe[1]);
-        close(stderr_pipe[0]);
-        close(stderr_pipe[1]);
-        GH_LOG_ERROR("fcntl(FD_CLOEXEC) failed: %s", strerror(saved_errno));
-        return -1;
+    ctx->loop = &loop;
+
+    if (uv_pipe_init(&loop, &ctx->out_pipe, 0) < 0 ||
+        uv_pipe_init(&loop, &ctx->err_pipe, 0) < 0) {
+        GH_LOG_ERROR("uv_pipe_init failed");
+        goto fail;
+    }
+    ctx->pipes_inited = 1;
+    ctx->out_pipe.data = ctx;
+    ctx->err_pipe.data = ctx;
+    ctx->out_buf = uv_buf_init(ctx->out_data, sizeof(ctx->out_data));
+    ctx->err_buf = uv_buf_init(ctx->err_data, sizeof(ctx->err_data));
+
+    memset(&options, 0, sizeof(options));
+    options.file = argv[0];
+    options.args = argv;
+    options.cwd = (char *)path;
+    options.exit_cb = git_capture_exit;
+    options.stdio_count = 3;
+    stdio[0].flags = UV_IGNORE;
+    stdio[1].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+    stdio[1].data.stream = (uv_stream_t *)&ctx->out_pipe;
+    stdio[2].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+    stdio[2].data.stream = (uv_stream_t *)&ctx->err_pipe;
+    options.stdio = stdio;
+
+    if (uv_spawn(&loop, &ctx->process, &options) < 0) {
+        GH_LOG_ERROR("uv_spawn(%s) failed", argv[0]);
+        goto fail;
+    }
+    ctx->spawned = 1;
+    ctx->process.data = ctx;
+
+    if (uv_read_start((uv_stream_t *)&ctx->out_pipe, git_capture_alloc,
+                      git_capture_read) < 0 ||
+        uv_read_start((uv_stream_t *)&ctx->err_pipe, git_capture_alloc,
+                      git_capture_read) < 0) {
+        GH_LOG_ERROR("uv_read_start failed for git subprocess");
+        uv_process_kill(&ctx->process, SIGTERM);
+        goto fail;
     }
 
-    pid = fork();
-    if (pid < 0) {
-        int saved_errno = errno;
-        close(stdout_pipe[0]);
-        close(stdout_pipe[1]);
-        close(stderr_pipe[0]);
-        close(stderr_pipe[1]);
-        GH_LOG_ERROR("fork failed: %s", strerror(saved_errno));
-        return -1;
-    }
-    if (pid == 0) {
-        close(stdout_pipe[0]);
-        close(stderr_pipe[0]);
-        if (chdir(path) < 0)
-            _exit(126);
-        if (dup2(stdout_pipe[1], STDOUT_FILENO) < 0 ||
-            dup2(stderr_pipe[1], STDERR_FILENO) < 0)
-            _exit(126);
-        close(stdout_pipe[1]);
-        close(stderr_pipe[1]);
-        execvp(argv[0], argv);
-        _exit(127);
-    }
+    uv_run(&loop, UV_RUN_DEFAULT);
 
-    close(stdout_pipe[1]);
-    close(stderr_pipe[1]);
-    while (stdout_open || stderr_open) {
-        struct pollfd fds[] = {
-            { .fd = stdout_open ? stdout_pipe[0] : -1, .events = POLLIN },
-            { .fd = stderr_open ? stderr_pipe[0] : -1, .events = POLLIN }
-        };
-        int ready = poll(fds, 2, -1);
-        if (ready < 0) {
-            if (errno == EINTR)
-                continue;
-            GH_LOG_ERROR("poll for Git subprocess output failed: %s",
-                         strerror(errno));
-            ret = -1;
-            break;
-        }
-        for (int i = 0; i < 2; i++) {
-            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR)))
-                continue;
-            char buffer[8192];
-            ssize_t n = read(fds[i].fd, buffer, sizeof(buffer));
-            if (n > 0) {
-                if (i == 0) {
-                    kputsn(buffer, (size_t)n, out);
-                } else {
-                    size_t copy = sizeof(error_output) - 1 - error_length;
-                    if (copy > (size_t)n)
-                        copy = (size_t)n;
-                    memcpy(error_output + error_length, buffer, copy);
-                    error_length += copy;
-                }
-            } else if (n == 0) {
-                if (i == 0) {
-                    close(stdout_pipe[0]);
-                    stdout_open = 0;
-                } else {
-                    close(stderr_pipe[0]);
-                    stderr_open = 0;
-                }
-            } else if (errno != EINTR) {
-                GH_LOG_ERROR("reading Git subprocess output failed: %s",
-                             strerror(errno));
-                ret = -1;
-                break;
-            }
-        }
-        if (ret < 0)
-            break;
-    }
-    if (stdout_open)
-        close(stdout_pipe[0]);
-    if (stderr_open)
-        close(stderr_pipe[0]);
-
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR)
-            continue;
-        if (out->s) {
-            out->l = output_start;
-            out->s[output_start] = '\0';
-        }
-        GH_LOG_ERROR("waitpid for Git subprocess failed: %s", strerror(errno));
-        return -1;
-    }
-    error_output[error_length] = '\0';
-    if (ret < 0) {
-        if (out->s) {
-            out->l = output_start;
-            out->s[output_start] = '\0';
-        }
-        return ret;
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    ctx->err[ctx->err_len] = '\0';
+    if (ctx->exit_status != 0) {
         if (out->s) {
             out->l = output_start;
             out->s[output_start] = '\0';
         }
         GH_LOG_DEBUG("Git subprocess failed (status=%d): %s",
-                     WIFEXITED(status) ? WEXITSTATUS(status) : -1,
-                     error_output);
-        return -1;
+                     ctx->exit_status, ctx->err);
+        ret = -1;
+    } else {
+        ret = 0;
     }
-    return 0;
+
+    free(ctx);
+    uv_loop_close(&loop);
+    return ret;
+
+fail:
+    /* Close only handles that were actually initialized. */
+    if (ctx->spawned)
+        uv_close((uv_handle_t *)&ctx->process, git_capture_close_cb);
+    if (ctx->pipes_inited) {
+        uv_close((uv_handle_t *)&ctx->out_pipe, git_capture_close_cb);
+        uv_close((uv_handle_t *)&ctx->err_pipe, git_capture_close_cb);
+    }
+    uv_run(&loop, UV_RUN_DEFAULT);
+    free(ctx);
+    uv_loop_close(&loop);
+    return -1;
 }
 
 /* git log --format=%h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s --decorate=full
