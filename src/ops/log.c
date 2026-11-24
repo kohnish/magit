@@ -421,6 +421,24 @@ int task_head_subject(git_repository *repo, kstring_t *out, void *arg) {
     return git_head_subject(repo, out, "HEAD");
 }
 
+/* "%h %s" of HEAD, like `git log -1 --format="%h %s"'. */
+int task_head_log_line(git_repository *repo, kstring_t *out, void *arg) {
+    (void)arg;
+    GIT_OBJECT_CLEANUP git_object *obj = NULL;
+    int rc = git_revparse_single(&obj, repo, "HEAD");
+    GH_CHECK_RET(rc, "git_revparse_single(HEAD)");
+    git_buf sid = GIT_BUF_INIT;
+    if (git_object_short_id(&sid, obj) != 0) {
+        git_buf_dispose(&sid);
+        GH_LOG_ERROR("git_object_short_id failed");
+        return -1;
+    }
+    kputs(sid.ptr, out);
+    kputc(' ', out);
+    git_buf_dispose(&sid);
+    return git_head_subject(repo, out, "HEAD");
+}
+
 int task_log(git_repository *repo, kstring_t *out, void *arg) {
     return get_log(repo, 30, out);
 }

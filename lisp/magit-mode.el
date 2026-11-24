@@ -717,6 +717,10 @@ The buffer's major-mode should derive from `magit-section-mode'."
       (setq buffer (magit-generate-new-buffer mode value (magit-info-get magit-info-root-enum git-info))))
     (with-current-buffer buffer
       (setq magit-previous-section section)
+      ;; Keep git-info buffer-local so refresh hooks keep using the
+      ;; server path after setup returns (the global
+      ;; `git-info-for-hooks' is reset to nil below).
+      (setq-local git-info-for-hooks git-info)
       (when directory
         (setq default-directory directory))
       (funcall mode)

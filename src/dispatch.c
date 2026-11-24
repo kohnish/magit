@@ -571,13 +571,20 @@ static void op_pack_str(msgpack_sbuffer *data, const char *s, size_t len) {
 
 /* ---- op implementations ---- */
 
-/* Wrap a task_* getter whose output is text: pack it as a msgpack str. */
+/* Wrap a task_* getter whose output is text: pack it as a msgpack str.
+ * GIT_ENOTFOUND packs "" — matching the legacy bundle, which sent empty
+ * strings for absent refs/tags/stash rather than failing the request. */
 #define OP_STR_TASK(op_name, task_sym)                                    \
     static int op_##op_name(git_repository *repo, msgpack_object *args,   \
                             msgpack_sbuffer *data) {                      \
         (void)args;                                                      \
         STR_CLEANUP kstring_t *out = str_create(NULL, 0);                 \
         int rc = task_sym(repo, out, NULL);                               \
+        if (rc == GIT_ENOTFOUND) {                                        \
+            git_error_clear();                                            \
+            op_pack_str(data, "", 0);                                     \
+            return 0;                                                     \
+        }                                                                 \
         if (rc < 0)                                                       \
             return rc;                                                    \
         op_pack_str(data, out->s ? out->s : "", out->l);                  \
@@ -604,6 +611,29 @@ OP_STR_TASK(tag_origin_head,     task_tag_origin_head)
 OP_STR_TASK(upstream_branch_master, task_upstream_branch_master)
 OP_STR_TASK(describe,            task_tag_desc)
 OP_STR_TASK(describe_head,       task_tag_desc_if_match)
+OP_STR_TASK(head_log_line,       task_head_log_line)
+
+static int op_is_bare(git_repository *repo, msgpack_object *args,
+                      msgpack_sbuffer *data) {
+    (void)args;
+    msgpack_packer pk;
+    msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+    msgpack_pack_uint64(&pk, git_repository_is_bare(repo) ? 1 : 0);
+    return 0;
+}
+
+static int op_dot_git_dir(git_repository *repo, msgpack_object *args,
+                          msgpack_sbuffer *data) {
+    (void)repo; (void)args;
+    if (!g_dot_git_dir) {
+        msgpack_packer pk;
+        msgpack_packer_init(&pk, data, msgpack_sbuffer_write);
+        msgpack_pack_nil(&pk);
+        return 0;
+    }
+    op_pack_str(data, g_dot_git_dir->s, g_dot_git_dir->l);
+    return 0;
+}
 
 static int op_rev_head(git_repository *repo, msgpack_object *args,
                        msgpack_sbuffer *data) {
@@ -677,14 +707,19 @@ static int op_branch_upstream(git_repository *repo, msgpack_object *args,
     return 0;
 }
 
+/* args.upstream is the short upstream name (e.g. "origin/master");
+ * the full ref "refs/remotes/<upstream>" is resolved like the legacy
+ * bundle did. */
 static int op_upstream_subj(git_repository *repo, msgpack_object *args,
                             msgpack_sbuffer *data) {
-    char *target = op_arg_str(args, "target");
-    if (!target)
+    char *upstream = op_arg_str(args, "upstream");
+    if (!upstream)
         return -1;
+    STR_CLEANUP kstring_t *target = str_create("refs/remotes/", 13);
+    kputs(upstream, target);
+    free(upstream);
     STR_CLEANUP kstring_t *out = str_create(NULL, 0);
-    int rc = task_upstream_subj(repo, out, target);
-    free(target);
+    int rc = task_upstream_subj(repo, out, target->s);
     if (rc == GIT_ENOTFOUND) {
         git_error_clear();
         msgpack_packer pk;
@@ -724,6 +759,9 @@ static const magit_op_t g_ops[] = {
     {"config-get",            op_config_get},
     {"branch-upstream",       op_branch_upstream},
     {"upstream-subj",         op_upstream_subj},
+    {"head-log-line",         op_head_log_line},
+    {"is-bare",               op_is_bare},
+    {"dot-git-dir",           op_dot_git_dir},
 };
 
 static const magit_op_t *op_find(const char *name) {

@@ -112,6 +112,12 @@ int main(int argc, char* argv[]) {
     static uv_tty_t tty_handle;
     static uv_signal_t sig_handle;
 
+    /* Op requests fan out over libuv's threadpool; the default of 4
+     * would serialize ~20 ops into waves.  Must be set before the
+     * threadpool initializes. */
+    if (!getenv("UV_THREADPOOL_SIZE"))
+        setenv("UV_THREADPOOL_SIZE", "16", 0);
+
     git_libgit2_init();
 
     if (argc > 1) {

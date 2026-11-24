@@ -11,6 +11,7 @@ typedef int (*magit_task_fn)(git_repository *repo, kstring_t *out, void *arg);
 int task_rev_head(git_repository *repo, kstring_t *out, void *arg);
 int task_config_list_z(git_repository *repo, kstring_t *out, void *arg);
 int task_head_subject(git_repository *repo, kstring_t *out, void *arg);
+int task_head_log_line(git_repository *repo, kstring_t *out, void *arg);
 int task_symbolic_ref_short_head(git_repository *repo, kstring_t *out, void *arg);
 int task_branch_upstream_name(git_repository *repo, kstring_t *out, void *arg);
 int task_tag_desc(git_repository *repo, kstring_t *out, void *arg);

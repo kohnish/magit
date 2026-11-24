@@ -122,9 +122,27 @@ Progress (first pass landed):
       `config-get`, `branch-upstream`, `upstream-subj`.
       (`stash-list`/`upstream` covered by `stash`/`branch-upstream`/
       `upstream-subj`; add list/upstream variants when consumers need them.)
-- [x] Elisp: `magit-server-request-op` in `magit-client.el` sends
-      `{3: op, 4: args-alist}` and returns the decoded `data` value;
-      signals on the error key like `magit-server-request`.
+- [x] Elisp: `magit-server-request-op`/`-async` in `magit-client.el`;
+      `magit-git-info-new` builds a **lazy** git-info alist of
+      (enum . (op . args)) specs — `magit-info-get` resolves each op
+      on first access and memoizes into the cell. `magit-git-info-
+      prefetch` fires all arg-less ops async at setup (parallel on
+      the server threadpool, `UV_THREADPOOL_SIZE=16`); the two diff
+      ops stay lazy and are only sent when the porcelain status
+      shows worktree/index changes (`magit-git-info--no-prefetch`).
+      `git-info-for-hooks` is also kept buffer-local so refreshes
+      keep using the server path.
+- [x] New ops for lazy fields: `head-log-line`, `is-bare`,
+      `dot-git-dir`; `upstream-subj` now takes `upstream` (short
+      name) and prefixes `refs/remotes/` itself; `OP_STR_TASK` maps
+      `GIT_ENOTFOUND` to `""` matching bundle semantics.
+- [x] Diff sections (`magit-insert-{un,}staged-changes`) check the
+      porcelain XY codes before forcing the diff ops, and call
+      `magit-cancel-section` when clean — same rendering as an empty
+      `git diff`.
+
+Measured on linux.git (warm): git-CLI 0.55s, legacy bundle 0.64s,
+lazy+prefetch **0.42s**; clean repos skip both diff ops entirely.
 
 ## Phase 3 — concurrency
 

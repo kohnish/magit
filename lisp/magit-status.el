@@ -523,8 +523,137 @@ Type \\[magit-commit] to create a commit.
 
 (defun magit-info-get (key info)
   (when info
-    ;; (message (format "WIP: cached git get for %i" key))
-    (alist-get key info)))
+    (let ((cell (assq key info)))
+      (when cell
+        (let ((v (cdr cell)))
+          ;; A spec is a cons whose car is the op name (a string);
+          ;; literal values are strings, integers or nil.
+          (if (and (consp v) (stringp (car v)))
+              (magit-info--force cell info)
+            v))))))
+
+(defvar magit-git-info--pending nil
+  "Cells of a lazy git-info alist with an in-flight op request.")
+
+(defun magit-git-info--spec-p (v)
+  "Non-nil if V is an unresolved (OP . ARGS) git-info spec."
+  (and (consp v) (stringp (car v))))
+
+(defun magit-git-info--send (cell info &optional extra-cb)
+  "Fire CELL's op request if it isn't resolved or already in flight.
+The spec's (:key . KEY) args are resolved through INFO first.
+EXTRA-CB, if given, is called with the result after resolution."
+  (require 'magit-client)
+  (let ((spec (cdr cell))
+        (root (magit-info-get magit-info-root-enum info)))
+    (when (and root
+               (magit-git-info--spec-p spec)
+               (not (memq cell magit-git-info--pending)))
+      (push cell magit-git-info--pending)
+      (pcase-let ((`(,op . ,args) spec))
+        (let ((argv (mapcar (lambda (a)
+                              (cons (car a)
+                                    (if (eq (car-safe (cdr a)) :key)
+                                        (magit-info-get (cdr (cdr a)) info)
+                                      (cdr a))))
+                            args)))
+          (let ((default-directory root))
+            (magit-server-request-op-async
+             op argv
+             (lambda (val)
+               (setcdr cell val)
+               (setq magit-git-info--pending
+                     (delq cell magit-git-info--pending))
+               (when extra-cb (funcall extra-cb val))))))))))
+
+(defun magit-info--force (cell info)
+  "Resolve a lazy git-info spec in CELL via magit-server.
+Sends the request if none is in flight, then waits for the reply.
+The result is memoized into CELL; failures are memoized as nil so
+a dead server doesn't stall every lookup."
+  (require 'magit-client)
+  (magit-git-info--send cell info)
+  (let* ((root (magit-info-get magit-info-root-enum info))
+         (process (and root (magit-server-get-process root)))
+         (deadline (+ (float-time) 10)))
+    (while (and (magit-git-info--spec-p (cdr cell))
+                process (process-live-p process)
+                (< (float-time) deadline))
+      (accept-process-output process 0.05))
+    (let ((v (cdr cell)))
+      (if (magit-git-info--spec-p v)
+          (progn (setcdr cell nil) nil)
+        v))))
+
+(defun magit-git-info-new (git-root)
+  "Return a lazy git-info alist for GIT-ROOT.
+Each entry maps an enum key to either a literal value or an
+(OP . ARGS) spec that `magit-info-get' resolves on first access
+through `magit-server-request-op'.  Only the fields the status
+buffer actually reads are included; unused bundle fields
+(magit-extensions, version) are omitted."
+  (list
+   (cons magit-info-root-enum git-root)
+   (cons magit-info-head-enum            `("rev-head"))
+   (cons magit-info-list-z-enum          `("config-list"))
+   (cons magit-info-branch-enum          `("symbolic-head"))
+   (cons magit-info-head-log-line-enum   `("head-log-line"))
+   (cons magit-info-upstream-branch-enum
+         `("branch-upstream" . (("branch" . (:key . ,magit-info-branch-enum)))))
+   (cons magit-info-upstream-subj-enum
+         `("upstream-subj" . (("upstream" . (:key . ,magit-info-upstream-branch-enum)))))
+   (cons magit-info-tag-desc-enum        `("describe"))
+   (cons magit-info-opt-tag-desc-head-enum `("describe-head"))
+   (cons magit-info-worktree-porcelain-enum `("worktrees"))
+   (cons magit-info-dot-git-dir-enum     `("dot-git-dir"))
+   (cons magit-info-config-status-show-untracked-files-enum `("untracked-config"))
+   (cons magit-info-status-enum          `("status"))
+   (cons magit-info-diff-enum            `("diff-worktree"))
+   (cons magit-info-staged-enum          `("diff-staged"))
+   (cons magit-info-is-bare-enum         `("is-bare"))
+   (cons magit-info-stash-enum           `("stash"))
+   (cons magit-info-branches-enum        `("branches"))
+   (cons magit-info-rev-by-idx-enum      `("rev-by-idx"))
+   (cons magit-info-logs-enum            `("logs"))
+   (cons magit-info-rev-short-head-enum  `("rev-short-head"))
+   (cons magit-info-tag-master-enum      `("tag-master"))
+   (cons magit-info-tag-origin-master-enum `("tag-origin-master"))
+   (cons magit-info-origin-head-enum     `("origin-head"))
+   (cons magit-info-tag-origin-head-enum `("tag-origin-head"))
+   (cons magit-info-upstream-branch-master-enum `("upstream-branch-master"))))
+
+(defconst magit-git-info--no-prefetch
+  '("diff-worktree" "diff-staged")
+  "Ops left for on-demand fetching: the expensive diff patches are
+only computed when the porcelain status says there are changes.")
+
+(defun magit-git-info-prefetch (info)
+  "Fire op requests for INFO's specs, asynchronously.
+All arg-less ops are sent immediately so the server's threadpool
+runs them in parallel; `magit-info-get' then usually finds the
+value already resolved.  Specs with args are left for on-demand
+resolution (they are cheap ref lookups), as are the diff ops —
+those are sent by the status callback only if the porcelain
+output shows relevant changes."
+  (require 'magit-client)
+  (let ((status-cell (assq magit-info-status-enum info)))
+    (dolist (cell info)
+      (let ((spec (cdr cell)))
+        (when (and (magit-git-info--spec-p spec)
+                   (null (cdr spec))
+                   (not (member (car spec) magit-git-info--no-prefetch))
+                   (not (eq cell status-cell)))
+          (magit-git-info--send cell info))))
+    ;; Status last, with a callback that fires the diff ops only
+    ;; when the porcelain output says they are needed.
+    (when status-cell
+      (magit-git-info--send
+       status-cell info
+       (lambda (_status)
+         (when (magit--git-info-worktree-changes-p info)
+           (magit-git-info--send (assq magit-info-diff-enum info) info))
+         (when (magit--git-info-index-changes-p info)
+           (magit-git-info--send (assq magit-info-staged-enum info) info)))))))
 
 (defun magit-status-setup-buffer-cb (git-info)
   (let* ((default-directory (magit-info-get magit-info-root-enum git-info))
@@ -558,14 +687,16 @@ Type \\[magit-commit] to create a commit.
 (defun magit-status-setup-buffer-new (git-root)
   (require 'magit-client)
   (condition-case nil
-      (magit-status-req
-       git-root
-       (lambda (git-info)
-         (if (magit-info-get magit-info-error-enum git-info)
-             (magit-status-setup-buffer git-root)
-           (magit-status-setup-buffer-cb git-info))))
+      (let ((default-directory (expand-file-name git-root)))
+        ;; Probe the server once; if it can't answer, use the git-CLI
+        ;; path.  "is-bare" can't fail on any repo shape.
+        (magit-server-request-op "is-bare" nil nil 5)
+        (let ((git-info (magit-git-info-new default-directory)))
+          (magit-git-info-prefetch git-info)
+          (magit-status-setup-buffer-cb git-info)))
     (error
-     ;; Server binary missing or failed to start: use the git-CLI path.
+     ;; Server binary missing, failed to start, or answered with an
+     ;; error: use the git-CLI path.
      (magit-status-setup-buffer git-root))))
 
 (defun magit-status-refresh-buffer ()

@@ -248,4 +248,21 @@ an error on failure."
                      timeout)))
       (cdr (assq 2 response)))))
 
+(defun magit-server-request-op-async (op args callback &optional pwd)
+  "Send an OP request without waiting; CALLBACK gets the result.
+Like `magit-server-request-op' but asynchronous: CALLBACK is called
+with the decoded `data' value, or nil if the server replied with an
+error.  ARGS, PWD work as in `magit-server-request-op'."
+  (let* ((root (expand-file-name default-directory))
+         (process (magit-server-start root)))
+    (magit-server-send-async
+     root
+     (append (list (cons 3 op)
+                   (cons 2 (or pwd root)))
+             (when args (list (cons 4 args))))
+     (lambda (msg)
+       (funcall callback
+                (and (not (cdr (assq magit-info-error-enum msg)))
+                     (cdr (assq 2 msg))))))))
+
 (provide 'magit-client)

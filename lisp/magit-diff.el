@@ -3114,14 +3114,47 @@ path when this returns non-nil."
              (split-string
               (magit-info-get magit-info-status-enum git-info) "\0" t))))
 
+(defun magit--git-info-status-has-p (git-info pred)
+  "Return non-nil if GIT-INFO's porcelain status has an entry
+satisfying PRED, which is called with the two status characters."
+  (cl-some (lambda (line)
+             (and (> (length line) 1)
+                  (funcall pred (aref line 0) (aref line 1))))
+           (split-string
+            (magit-info-get magit-info-status-enum git-info) "\0" t)))
+
+(defun magit--git-info-worktree-changes-p (git-info)
+  "Non-nil if GIT-INFO has entries with a worktree-side (Y) status.
+Untracked (??) entries don't count: `git diff' doesn't show them."
+  (magit--git-info-status-has-p
+   git-info (lambda (_x y) (not (memq y '(?\s ??))))))
+
+(defun magit--git-info-index-changes-p (git-info)
+  "Non-nil if GIT-INFO has entries with an index-side (X) status."
+  (magit--git-info-status-has-p
+   git-info (lambda (x _y) (not (memq x '(?\s ??))))))
+
 (defun magit-insert-unstaged-changes ()
   "Insert section showing unstaged changes."
   (magit-insert-section (unstaged)
     (magit-insert-heading t "Unstaged changes")
-    (if-let* ((diff-str (magit-info-get magit-info-diff-enum git-info-for-hooks))
-              ((not (string-empty-p diff-str)))
-              ((not (magit--git-info-unmerged-p git-info-for-hooks))))
-        (magit--git-wash-diff-lines diff-str)
+    (if-let* ((git-info git-info-for-hooks))
+        (cond
+         ;; Unmerged entries need git's combined `diff --cc' output.
+         ((magit--git-info-unmerged-p git-info)
+          (magit--insert-diff nil
+            "diff" magit-buffer-diff-args "--no-prefix"
+            "--" magit-buffer-diff-files))
+         ;; No worktree-side changes: skip the expensive diff op and
+         ;; drop the section, like an empty `git diff' would.
+         ((not (magit--git-info-worktree-changes-p git-info))
+          (magit-cancel-section))
+         ((if-let* ((diff-str (magit-info-get magit-info-diff-enum git-info))
+                    ((not (string-empty-p diff-str))))
+              (magit--git-wash-diff-lines diff-str)
+            (magit--insert-diff nil
+              "diff" magit-buffer-diff-args "--no-prefix"
+              "--" magit-buffer-diff-files))))
       (magit--insert-diff nil
         "diff" magit-buffer-diff-args "--no-prefix"
         "--" magit-buffer-diff-files))))
@@ -3165,10 +3198,23 @@ path when this returns non-nil."
   (unless (magit-bare-repo-p-new git-info-for-hooks)
     (magit-insert-section (staged)
       (magit-insert-heading t "Staged changes")
-      (if-let* ((diff-str (magit-info-get magit-info-staged-enum git-info-for-hooks))
-                ((not (string-empty-p diff-str)))
-                ((not (magit--git-info-unmerged-p git-info-for-hooks))))
-          (magit--git-wash-staged diff-str)
+      (if-let* ((git-info git-info-for-hooks))
+          (cond
+           ;; Unmerged entries need git's combined `diff --cc' output.
+           ((magit--git-info-unmerged-p git-info)
+            (magit--insert-diff nil
+              "diff" "--cached" magit-buffer-diff-args "--no-prefix"
+              "--" magit-buffer-diff-files))
+           ;; No index-side changes: skip the expensive diff op and
+           ;; drop the section, like an empty `git diff' would.
+           ((not (magit--git-info-index-changes-p git-info))
+            (magit-cancel-section))
+           ((if-let* ((diff-str (magit-info-get magit-info-staged-enum git-info))
+                      ((not (string-empty-p diff-str))))
+                (magit--git-wash-staged diff-str)
+              (magit--insert-diff nil
+                "diff" "--cached" magit-buffer-diff-args "--no-prefix"
+                "--" magit-buffer-diff-files))))
         (magit--insert-diff nil
           "diff" "--cached" magit-buffer-diff-args "--no-prefix"
           "--" magit-buffer-diff-files)))))

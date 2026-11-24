@@ -12,8 +12,7 @@
   (let ((default-directory dir)
         (magit-display-buffer-noselect t))
     (let ((buf (if use-server
-                   (let ((git-info (magit-server-test--request dir)))
-                     (magit-status-setup-buffer-cb git-info))
+                   (magit-status-setup-buffer-new dir)
                  (magit-status-setup-buffer dir))))
       (unwind-protect
           (with-current-buffer buf (buffer-string))
