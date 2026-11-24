@@ -72,22 +72,24 @@ exotic queries stay on the git CLI via the existing `magit-git-*` path (the
 
 ## Phase 1 — mechanical C cleanup (no behavior change)
 
-- [ ] Add cleanup-attribute wrappers for libgit2 types in a new
+- [x] Add cleanup-attribute wrappers for libgit2 types in a new
       `src/cleanup.h`: `git_buf`, `git_diff`, `git_index`, `git_reference`,
       `git_object`, `git_tree`, `git_commit`, `git_status_list`, `git_config`,
       `git_repository` (where ownership is local). Follow the existing
       `STR_CLEANUP` / `GIT_BUF_INIT` pattern in `util.h`.
-- [ ] Delete all `goto out` cleanup ladders in `git_handler.c` (~60
-      `GH_CHECK_GOTO` sites). `GH_CHECK_*` macros shrink to plain early
-      returns once cleanup is automatic.
-- [ ] Split `src/git_handler.c` (2100 lines) into:
-      - `src/log.h/.c` — logging (`gh_log*`, `gh_log_level_t`, env config)
-      - `src/repo.h/.c` — `git_handler_repo_init/deinit`, repo discovery
-      - `src/ops/status.c`, `ops/diff.c`, `ops/refs.c`, `ops/log.c`,
-        `ops/config.c`, `ops/stash.c` — the `task_*` / `get_*` query functions
-      - `src/dispatch.c` — request parsing → op lookup → job enqueue → response
-- [ ] Move per-step timing out of individual task functions; time ops in the
-      dispatch/runner layer so task bodies stay clean.
+- [x] Delete all `goto out` cleanup ladders — done in `git_handler.c`
+      before the split (all sites converted to `GIT_*_CLEANUP`
+      attributes + `GH_CHECK_RET`); `GH_CHECK_GOTO` macro removed.
+- [x] Split `src/git_handler.c` (2298 lines) into `src/log.{c,h}`,
+      `src/repo.{c,h}`, `src/common.{c,h}` (shared ref/capture helpers),
+      `src/ops/{log,refs,status,diff,stash,config}.c` + `src/ops.h`
+      (task_* decls), and `src/dispatch.c` (req struct, parallel runner,
+      worker, after_git_root, queue). `git_handler.h` remains the public
+      API header.
+- [x] Per-step timing already lives in the dispatch layer:
+      `parallel_task_runner` + `gh_log_step` for fan-out tasks,
+      `GH_STEP`/`RUN_TASK*` macros in `git_root_worker` for sequential
+      ones. Task bodies contain no timing code.
 
 ## Phase 2 — protocol redesign (behavior change, do as its own commit)
 
