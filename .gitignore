@@ -23,3 +23,7 @@
 *~
 /*.tar
 /*.tar.gz
+
+/magit-server-valgrind.log
+__pycache__/
+*.pyc

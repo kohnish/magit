@@ -660,7 +660,10 @@ the status buffer causes this section to disappear again."
 ;;;; Reference Headers
 (defun magit-get-current-branch-v2 (git-info)
   (if git-info
-      (magit-info-get magit-info-branch-enum git-info)
+      (let ((branch (magit-info-get magit-info-branch-enum git-info)))
+        ;; The server returns "" for detached HEAD; treat as nil like
+        ;; `magit-get-current-branch' does.
+        (unless (string-empty-p branch) branch))
     (magit-get-current-branch)))
 
 (defun magit-rev-format-head-log-line (git-info)
@@ -697,7 +700,8 @@ instead.  The optional BRANCH argument is for internal use only."
 ;; WIP: upstream subj
 (defun magit-upstream-subj (git-info &optional upstream)
   (if git-info-for-hooks
-      (magit-info-get magit-info-upstream-subj-enum git-info)
+      (let ((subj (magit-info-get magit-info-upstream-subj-enum git-info)))
+        (unless (string-empty-p subj) subj))
     (magit-rev-format "%s" upstream)))
 
 (defun magit-insert-upstream-branch-header (&optional branch upstream keyword)

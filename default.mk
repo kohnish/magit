@@ -177,6 +177,12 @@ MAGIT_SECTION_DIR ?= $(shell \
   find -L $(ELPA_DIR) -maxdepth 1 -regex '.*/magit-section-[.0-9]*' 2> /dev/null | \
   sort | tail -n 1)
 
+MSGPACK_DIR ?= $(shell \
+  d=$$(find -L $(ELPA_DIR) -maxdepth 1 -regex '.*/msgpack-[.0-9]*' 2> /dev/null | \
+  sort | tail -n 1); \
+  if [ -z "$$d" ] && [ -d "$(ELPA_DIR)/msgpack" ]; then d="$(ELPA_DIR)/msgpack"; fi; \
+  echo "$$d")
+
 SYSTYPE := $(shell $(EMACS) -Q --batch --eval "(princ system-type)")
 ifeq ($(SYSTYPE), windows-nt)
   CYGPATH := $(shell cygpath --version 2>/dev/null)
@@ -206,6 +212,9 @@ else
   LOAD_PATH += -L $(WITH_EDITOR_DIR)
   ifneq "$(MAGIT_SECTION_DIR)" ""
     LOAD_PATH += -L $(MAGIT_SECTION_DIR)
+  endif
+  ifneq "$(MSGPACK_DIR)" ""
+    LOAD_PATH += -L $(MSGPACK_DIR)
   endif
 endif
 

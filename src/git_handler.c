@@ -710,12 +710,269 @@ static int run_git_capture(git_repository *repo, kstring_t *out,
 
 /* git log --format=%h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s --decorate=full
  *         -n<limit> --use-mailmap --no-prefix --                      */
+/* A decoration for `git log --decorate=full': the commit oid it points
+ * at, a sort key (the full refname; HEAD sorts first), and the display
+ * string (e.g. "HEAD -> refs/heads/master", "tag: refs/tags/v1"). */
+typedef struct {
+    char oid[GIT_OID_HEXSZ + 1];
+    char *sort_key;
+    char *deco;
+} log_deco_t;
+
+static void log_deco_free(log_deco_t *d) {
+    free(d->sort_key);
+    free(d->deco);
+}
+
+/* a + sep + b as a malloc'd string; NULL on allocation failure. */
+static char *join3(const char *a, const char *sep, const char *b) {
+    size_t la = strlen(a), ls = strlen(sep), lb = strlen(b);
+    char *r = malloc(la + ls + lb + 1);
+    if (!r)
+        return NULL;
+    memcpy(r, a, la);
+    memcpy(r + la, sep, ls);
+    memcpy(r + la + ls, b, lb + 1);
+    return r;
+}
+
+/* Decoration text for a reference, matching `git log --decorate=full'.
+ * Returns NULL for references that get no decoration. */
+static char *log_ref_deco(const char *name) {
+    if (strncmp(name, "refs/tags/", 10) == 0)
+        return join3("tag: ", "", name);
+    return strdup(name);
+}
+
+/* Collect all decorations (HEAD plus every ref that peels to a commit)
+ * into a malloc'd array.  Returns the count, or < 0 on error. */
+static int collect_log_decorations(git_repository *repo,
+                                   log_deco_t **out, size_t *out_n) {
+    log_deco_t *items = NULL;
+    size_t n = 0, cap = 0;
+    git_reference_iterator *iter = NULL;
+    git_reference *ref = NULL;
+    git_object *obj = NULL;
+    git_oid oid;
+    int ret = 0;
+
+#define DECO_PUSH(oid_, key_, deco_)                                       \
+    do {                                                                   \
+        if (n == cap) {                                                    \
+            cap = cap ? cap * 2 : 16;                                      \
+            log_deco_t *ni = realloc(items, cap * sizeof(*ni));            \
+            if (!ni) { ret = -1; goto done; }                             \
+            items = ni;                                                    \
+        }                                                                  \
+        git_oid_tostr(items[n].oid, sizeof(items[n].oid), (oid_));         \
+        items[n].sort_key = strdup(key_);                                  \
+        items[n].deco = strdup(deco_);                                     \
+        if (!items[n].sort_key || !items[n].deco) {                        \
+            free(items[n].sort_key);                                       \
+            free(items[n].deco);                                           \
+            ret = -1;                                                      \
+            goto done;                                                     \
+        }                                                                  \
+        n++;                                                                \
+    } while (0)
+
+    /* HEAD: "HEAD -> <target>" when symbolic, plain "HEAD" when detached.
+     * git_reference_lookup does not resolve HEAD, so its symbolic target
+     * (the checked-out branch) is still visible. */
+    git_reference *head = NULL;
+    ret = git_reference_lookup(&head, repo, "HEAD");
+    if (ret == 0) {
+        char *deco = NULL;
+        if (git_reference_type(head) == GIT_REFERENCE_SYMBOLIC) {
+            const char *target = git_reference_symbolic_target(head);
+            git_reference *resolved = NULL;
+            if (target &&
+                git_reference_lookup(&resolved, repo, target) == 0) {
+                ret = git_reference_peel(&obj, resolved, GIT_OBJECT_COMMIT);
+                git_reference_free(resolved);
+            } else {
+                git_error_clear();
+                ret = -1;
+            }
+            deco = target ? join3("HEAD -> ", "", target) : strdup("HEAD");
+        } else {
+            ret = git_reference_peel(&obj, head, GIT_OBJECT_COMMIT);
+            deco = strdup("HEAD");
+        }
+        if (ret == 0 && obj && deco) {
+            git_oid_cpy(&oid, git_object_id(obj));
+            DECO_PUSH(&oid, "", deco);
+            git_object_free(obj);
+            obj = NULL;
+        } else {
+            /* Unborn HEAD or non-commit: no HEAD decoration. */
+            git_error_clear();
+            ret = 0;
+            if (obj) {
+                git_object_free(obj);
+                obj = NULL;
+            }
+        }
+        free(deco);
+        git_reference_free(head);
+        head = NULL;
+    } else {
+        git_error_clear();
+        ret = 0; /* unborn HEAD: no decorations at all is fine */
+    }
+
+    ret = git_reference_iterator_glob_new(&iter, repo, "refs/*");
+    if (ret < 0)
+        goto done;
+
+    while ((ret = git_reference_next(&ref, iter)) == 0) {
+        const char *name = git_reference_name(ref);
+        char *deco = NULL;
+        char *sort_key = NULL;
+
+        /* Symbolic refs (e.g. refs/remotes/origin/HEAD) get "X -> Y". */
+        if (git_reference_type(ref) == GIT_REFERENCE_SYMBOLIC) {
+            const char *target = git_reference_symbolic_target(ref);
+            git_reference *resolved = NULL;
+            if (target)
+                deco = join3(name, " -> ", target);
+            sort_key = strdup(name);
+            if (deco && target &&
+                git_reference_lookup(&resolved, repo, target) == 0) {
+                ret = git_reference_peel(&obj, resolved, GIT_OBJECT_COMMIT);
+                git_reference_free(resolved);
+            } else {
+                git_error_clear();
+                ret = -1;
+            }
+        } else {
+            deco = log_ref_deco(name);
+            sort_key = strdup(name);
+            ret = deco ? git_reference_peel(&obj, ref, GIT_OBJECT_COMMIT) : -1;
+        }
+
+        if (ret == 0 && obj && deco && sort_key) {
+            git_oid_cpy(&oid, git_object_id(obj));
+            DECO_PUSH(&oid, sort_key, deco);
+            git_object_free(obj);
+            obj = NULL;
+        } else {
+            git_error_clear();
+            ret = 0;
+            if (obj) {
+                git_object_free(obj);
+                obj = NULL;
+            }
+        }
+
+        free(deco);
+        free(sort_key);
+        git_reference_free(ref);
+        ref = NULL;
+    }
+    if (ret == GIT_ITEROVER)
+        ret = 0;
+
+done:
+    if (obj)
+        git_object_free(obj);
+    if (ref)
+        git_reference_free(ref);
+    if (iter)
+        git_reference_iterator_free(iter);
+    if (ret < 0) {
+        for (size_t i = 0; i < n; i++)
+            log_deco_free(&items[i]);
+        free(items);
+        return ret;
+    }
+    *out = items;
+    *out_n = n;
+    return (int)n;
+
+#undef DECO_PUSH
+}
+
+/* Decorations for OID_HEX, sorted like git: "HEAD..." first, then the
+ * rest in reverse refname order (tags, remotes, heads).  Returns a
+ * malloc'd string or NULL when there are no decorations. */
+static char *log_decorations_for(const log_deco_t *items, size_t n,
+                                 const char *oid_hex) {
+    /* Collect matching indices: HEAD entry (empty sort_key) first. */
+    const log_deco_t **match = NULL;
+    size_t m = 0, cap = 0;
+    int ret = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(items[i].oid, oid_hex) != 0)
+            continue;
+        if (m == cap) {
+            cap = cap ? cap * 2 : 8;
+            const log_deco_t **nm =
+                realloc(match, cap * sizeof(*nm));
+            if (!nm) {
+                ret = -1;
+                break;
+            }
+            match = nm;
+        }
+        match[m++] = &items[i];
+    }
+    if (ret < 0 || m == 0) {
+        free(match);
+        return NULL;
+    }
+
+    /* HEAD (empty sort_key) first; the rest sorted by sort_key
+     * descending, matching git's decoration order. */
+    for (size_t i = 0; i < m; i++) {
+        for (size_t j = i + 1; j < m; j++) {
+            int swap;
+            if (match[i]->sort_key[0] == '\0')
+                swap = 0;
+            else if (match[j]->sort_key[0] == '\0')
+                swap = 1;
+            else
+                swap = strcmp(match[i]->sort_key,
+                              match[j]->sort_key) < 0;
+            if (swap) {
+                const log_deco_t *t = match[i];
+                match[i] = match[j];
+                match[j] = t;
+            }
+        }
+    }
+
+    size_t len = 0;
+    for (size_t i = 0; i < m; i++)
+        len += strlen(match[i]->deco) + 2;
+    char *result = malloc(len + 1);
+    if (!result) {
+        free(match);
+        return NULL;
+    }
+    result[0] = '\0';
+    for (size_t i = 0; i < m; i++) {
+        if (i)
+            strcat(result, ", ");
+        strcat(result, match[i]->deco);
+    }
+    free(match);
+    return result;
+}
+
 static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
     git_revwalk *walker = NULL;
     git_commit *commit = NULL;
     git_oid oid;
     size_t count = 0;
     int ret = 0;
+    log_deco_t *decos = NULL;
+    size_t deco_n = 0;
+
+    /* Decorations are needed for every emitted commit; collect them once. */
+    ret = collect_log_decorations(repo, &decos, &deco_n);
+    GH_CHECK_GOTO(out, ret, "collect_log_decorations");
 
     /* Create a revision walker */
     ret = git_revwalk_new(&walker, repo);
@@ -725,8 +982,8 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
     ret = git_revwalk_push_head(walker);
     GH_CHECK_GOTO(out, ret, "git_revwalk_push_head");
 
-    /* Set sorting: reverse chronological (default for git log) */
-    ret = git_revwalk_sorting(walker, GIT_SORT_TIME);
+    /* Reverse chronological, children before parents (like git log). */
+    ret = git_revwalk_sorting(walker, GIT_SORT_TIME | GIT_SORT_TOPOLOGICAL);
     GH_CHECK_GOTO(out, ret, "git_revwalk_sorting");
 
     /* Iterate through commits */
@@ -741,9 +998,16 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
             continue;
         }
 
-        /* Get short hash */
-        char short_hash[GIT_OID_HEXSZ + 1];
-        git_oid_tostr(short_hash, sizeof(short_hash), &oid);
+        /* %h: abbreviated hash, like `git log --format=%h` */
+        git_buf sid = GIT_BUF_INIT;
+        ret = git_object_short_id(&sid, (git_object *)commit);
+        if (ret < 0) {
+            GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_WARN, ret, "git_object_short_id");
+            git_buf_dispose(&sid);
+            git_commit_free(commit);
+            commit = NULL;
+            continue;
+        }
 
         /* Get author name */
         const git_signature *author = git_commit_author(commit);
@@ -758,12 +1022,18 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         const char *newline = strchr(subject, '\n');
         size_t subject_len = newline ? (size_t)(newline - subject) : strlen(subject);
 
-        /* Format: %h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s\n
-         * Note: Decorations (%D) are complex to implement with libgit2.
-         * For now, we skip decorations and just output the commit data. */
-        kputs(short_hash, out);
+        /* Full hex for decoration lookup */
+        char full_hex[GIT_OID_HEXSZ + 1];
+        git_oid_tostr(full_hex, sizeof(full_hex), &oid);
+
+        /* Format: %h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s\n */
+        kputs(sid.ptr, out);
         kputc('\x0c', out);
-        /* Decorations would go here - simplified for now */
+        char *deco = log_decorations_for(decos, deco_n, full_hex);
+        if (deco) {
+            kputs(deco, out);
+            free(deco);
+        }
         kputc('\x0c', out);
         kputc('\x0c', out);
         kputs(author_name, out);
@@ -773,6 +1043,7 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         kputsn(subject, subject_len, out);
         kputc('\n', out);
 
+        git_buf_dispose(&sid);
         git_commit_free(commit);
         commit = NULL;
         count++;
@@ -789,6 +1060,11 @@ out:
         git_commit_free(commit);
     if (walker)
         git_revwalk_free(walker);
+    if (decos) {
+        for (size_t i = 0; i < deco_n; i++)
+            log_deco_free(&decos[i]);
+        free(decos);
+    }
 
     return ret;
 }
@@ -1070,6 +1346,7 @@ out:
 static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
     git_status_list *status = NULL;
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+    git_index *index = NULL;
     size_t i, n;
     int ret;
 
@@ -1099,28 +1376,6 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
         if (s == GIT_STATUS_CURRENT)
             continue;
 
-        if (s & GIT_STATUS_INDEX_NEW)          X = 'A';
-        else if (s & GIT_STATUS_INDEX_MODIFIED)  X = 'M';
-        else if (s & GIT_STATUS_INDEX_DELETED)   X = 'D';
-        else if (s & GIT_STATUS_INDEX_RENAMED)   X = 'R';
-        else if (s & GIT_STATUS_INDEX_TYPECHANGE) X = 'T';
-
-        if (s & GIT_STATUS_WT_NEW)          Y = '?';
-        else if (s & GIT_STATUS_WT_MODIFIED)  Y = 'M';
-        else if (s & GIT_STATUS_WT_DELETED)   Y = 'D';
-        else if (s & GIT_STATUS_WT_RENAMED)   Y = 'R';
-        else if (s & GIT_STATUS_WT_TYPECHANGE) Y = 'T';
-
-        /* untracked: index side stays '?' too, matching porcelain "??" */
-        if ((s & GIT_STATUS_WT_NEW) &&
-            !(s & (GIT_STATUS_INDEX_NEW | GIT_STATUS_INDEX_MODIFIED |
-                   GIT_STATUS_INDEX_DELETED | GIT_STATUS_INDEX_RENAMED |
-                   GIT_STATUS_INDEX_TYPECHANGE)))
-            X = '?';
-
-        if (s & GIT_STATUS_CONFLICTED)
-            X = Y = 'U';
-
         /* pick path, preferring workdir diff (has the newest name) */
         if (e->index_to_workdir && e->index_to_workdir->new_file.path) {
             path = e->index_to_workdir->new_file.path;
@@ -1142,6 +1397,58 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
             continue;
         }
 
+        if (s & GIT_STATUS_CONFLICTED) {
+            /* Porcelain XY for unmerged entries is derived from which
+             * index stages exist for the path:
+             *   base+ours+theirs -> UU   base+ours       -> UD
+             *   base+theirs      -> DU   base only       -> DD
+             *   ours+theirs      -> AA   ours only       -> AU
+             *   theirs only      -> UA                    */
+            int st1, st2, st3;
+            if (!index) {
+                ret = git_repository_index(&index, repo);
+                if (ret < 0) {
+                    GH_LOG_GIT_ERR(ret, "git_repository_index");
+                    goto out;
+                }
+                ret = git_index_read(index, 0);
+                if (ret < 0) {
+                    GH_LOG_GIT_ERR(ret, "git_index_read");
+                    goto out;
+                }
+            }
+            st1 = git_index_get_bypath(index, path, GIT_INDEX_STAGE_ANCESTOR) != NULL;
+            st2 = git_index_get_bypath(index, path, GIT_INDEX_STAGE_OURS) != NULL;
+            st3 = git_index_get_bypath(index, path, GIT_INDEX_STAGE_THEIRS) != NULL;
+            if (st1 && st2 && st3)      { X = 'U'; Y = 'U'; }
+            else if (st1 && st2)        { X = 'U'; Y = 'D'; }
+            else if (st1 && st3)        { X = 'D'; Y = 'U'; }
+            else if (st1)               { X = 'D'; Y = 'D'; }
+            else if (st2 && st3)        { X = 'A'; Y = 'A'; }
+            else if (st2)               { X = 'A'; Y = 'U'; }
+            else if (st3)               { X = 'U'; Y = 'A'; }
+            else                        { X = 'U'; Y = 'U'; }
+        } else {
+            if (s & GIT_STATUS_INDEX_NEW)          X = 'A';
+            else if (s & GIT_STATUS_INDEX_MODIFIED)  X = 'M';
+            else if (s & GIT_STATUS_INDEX_DELETED)   X = 'D';
+            else if (s & GIT_STATUS_INDEX_RENAMED)   X = 'R';
+            else if (s & GIT_STATUS_INDEX_TYPECHANGE) X = 'T';
+
+            if (s & GIT_STATUS_WT_NEW)          Y = '?';
+            else if (s & GIT_STATUS_WT_MODIFIED)  Y = 'M';
+            else if (s & GIT_STATUS_WT_DELETED)   Y = 'D';
+            else if (s & GIT_STATUS_WT_RENAMED)   Y = 'R';
+            else if (s & GIT_STATUS_WT_TYPECHANGE) Y = 'T';
+
+            /* untracked: index side stays '?' too, matching porcelain "??" */
+            if ((s & GIT_STATUS_WT_NEW) &&
+                !(s & (GIT_STATUS_INDEX_NEW | GIT_STATUS_INDEX_MODIFIED |
+                       GIT_STATUS_INDEX_DELETED | GIT_STATUS_INDEX_RENAMED |
+                       GIT_STATUS_INDEX_TYPECHANGE)))
+                X = '?';
+        }
+
         kputc(X, out);
         kputc(Y, out);
         kputc(' ', out);
@@ -1154,8 +1461,11 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
         }
     }
 
+out:
     git_status_list_free(status);
-    return 0;
+    if (index)
+        git_index_free(index);
+    return ret;
 }
 
 
@@ -1951,9 +2261,25 @@ static void git_root_worker(uv_work_t *req) {
     if (root && rev_ret == 0 && list_z_ret == 0 && subj_ret == 0 && opt_tag_desc_head_ret == 0 && worktree_porcelain_ret == 0 && config_status_show_untracked_files_ret == 0 && status_ret == 0) {
         data->root = str_create(root, strlen(root) - 1); // trim last slash
         data->rev_head = str_create(oid_str, strlen(oid_str));
-        kputs(data->rev_head->s, data->head_log_line);
-        kputs(" ", data->head_log_line);
-        kputs(data->subj->s, data->head_log_line);
+        /* `%h %s' like `git log -1 --format="%h %s" HEAD': abbreviated
+         * hash, then the subject. */
+        git_object *head_obj = NULL;
+        int short_id_ret = git_revparse_single(&head_obj, data->repo, "HEAD");
+        if (short_id_ret == 0) {
+            git_buf sid = GIT_BUF_INIT;
+            if (git_object_short_id(&sid, head_obj) == 0) {
+                kputs(sid.ptr, data->head_log_line);
+                kputc(' ', data->head_log_line);
+                kputs(data->subj->s, data->head_log_line);
+            }
+            git_buf_dispose(&sid);
+            git_object_free(head_obj);
+        } else {
+            GH_LOG_GIT_ERR(short_id_ret, "git_revparse_single");
+            kputs(data->rev_head->s, data->head_log_line);
+            kputs(" ", data->head_log_line);
+            kputs(data->subj->s, data->head_log_line);
+        }
         data->version = git_version_create();
         data->result = 0;
     } else {

@@ -18,6 +18,24 @@
                     (logand len #xff))))
       (string-as-unibyte (concat prefix payload)))))
 
+(defvar magit-server-program
+  (let ((candidates
+         (delq nil
+               (list (getenv "MAGIT_SERVER")
+                     (and-let* ((lib (locate-library "magit-client.el")))
+                       (expand-file-name
+                        "cmake-build-debug/src/magit-server"
+                        (file-name-directory
+                         (directory-file-name
+                          (file-name-directory lib)))))
+                     (expand-file-name
+                      "~/.emacs.d/elpa/magit/cmake-build-debug/src/magit-server")))))
+    (or (cl-find-if #'file-exists-p candidates)
+        (car candidates)))
+  "Path to the magit-server executable.
+Can be overridden by the MAGIT_SERVER environment variable or by
+setting this variable.")
+
 (defun magit-server-get-process (git-root)
   (cdr (assoc git-root magit-server-processes)))
 
@@ -44,7 +62,7 @@
              (let ((default-directory git-root))
                (make-process
                 :name (format "magit-server:%s" git-root)
-                :command (list (expand-file-name "~/.emacs.d/elpa/magit/cmake-build-debug/src/magit-server") default-directory)
+                :command (list magit-server-program default-directory)
                 :coding 'binary
                 :connection-type 'pipe
                 :filter #'magit-server-filter
@@ -161,5 +179,32 @@
      root
      (make-magit-status-msg :cmd-id 1 :default-dir default-dir)
      callback)))
+
+(defun magit-server-request (&optional root cmd-id pwd timeout)
+  "Send a request to magit-server and wait for the reply.
+ROOT defaults to `default-directory', CMD-ID defaults to 1
+(\"git status\"), PWD defaults to ROOT.  TIMEOUT is in seconds and
+defaults to 10.  Return the decoded msgpack response, or signal an
+error on timeout or if the server process dies."
+  (let* ((root (expand-file-name (or root default-directory)))
+         (process (magit-server-start root))
+         (response nil)
+         (done nil)
+         (deadline (+ (float-time) (or timeout 10))))
+    (magit-server-send-async
+     root
+     (make-magit-status-msg :cmd-id (or cmd-id 1)
+                            :default-dir (or pwd root))
+     (lambda (msg) (setq response msg done t)))
+    (while (and (not done)
+                (process-live-p process)
+                (< (float-time) deadline))
+      (accept-process-output process 0.05))
+    (cond
+     (done response)
+     ((not (process-live-p process))
+      (error "magit-server for %s died while waiting for a reply" root))
+     (t
+      (error "magit-server request timed out after %s seconds" timeout)))))
 
 (provide 'magit-client)

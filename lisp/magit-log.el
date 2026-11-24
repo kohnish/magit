@@ -1246,7 +1246,8 @@ Do not add this to a hook variable."
                                                                    "--use-mailmap"
                                                                    "--no-prefix"
                                                                    "--")))
-      (insert ?\n))))
+      (unless (eq (char-before) ?\n)
+        (insert ?\n)))))
 
 (defun magit--insert-log-for-status (git-info)
   (magit--git-wash-logs (magit-info-get magit-info-logs-enum git-info)))

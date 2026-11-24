@@ -1721,7 +1721,8 @@ then return nil.  I.e., return the name of an existing local or
 remote-tracking branch.  The returned string is colorized
 according to the branch type."
   (if (and git-info (string-equal branch "master"))
-      (magit-info-get magit-info-upstream-branch-master-enum git-info)
+      (let ((upstream (magit-info-get magit-info-upstream-branch-master-enum git-info)))
+        (unless (string-empty-p upstream) upstream))
       (magit--with-refresh-cache
           (list default-directory 'magit-get-upstream-branch branch)
         (and-let* ((branch (or branch (magit-get-current-branch)))
@@ -1733,7 +1734,8 @@ according to the branch type."
 
 (defun magit-get-upstream-branch-v2 (git-info &optional branch)
   (if git-info
-      (magit-info-get magit-info-upstream-branch-enum git-info)
+      (let ((upstream (magit-info-get magit-info-upstream-branch-enum git-info)))
+        (unless (string-empty-p upstream) upstream))
   (magit--with-refresh-cache
       (list default-directory 'magit-get-upstream-branch branch)
     (and-let* ((branch (or branch (magit-get-current-branch)))

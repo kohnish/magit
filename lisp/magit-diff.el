@@ -3099,11 +3099,28 @@ It the SECTION has a different type, then do nothing."
                                                                      "--")))
       (insert ?\n))))
 
+(defun magit--git-info-unmerged-p (git-info)
+  "Return non-nil if GIT-INFO's status contains unmerged (conflicted) paths.
+The server cannot produce git's combined `diff --cc' output for
+unmerged entries, so callers should fall back to the git-CLI diff
+path when this returns non-nil."
+  (when git-info
+    (cl-some (lambda (line)
+               (and (> (length line) 2)
+                    (eq (aref line 2) ?\s)
+                    (member (list (aref line 0) (aref line 1))
+                          '((?D ?D) (?A ?U) (?U ?D) (?U ?A) (?D ?U)
+                            (?A ?A) (?U ?U)))))
+             (split-string
+              (magit-info-get magit-info-status-enum git-info) "\0" t))))
+
 (defun magit-insert-unstaged-changes ()
   "Insert section showing unstaged changes."
   (magit-insert-section (unstaged)
     (magit-insert-heading t "Unstaged changes")
-    (if-let* ((diff-str (magit-info-get magit-info-diff-enum git-info-for-hooks)))
+    (if-let* ((diff-str (magit-info-get magit-info-diff-enum git-info-for-hooks))
+              ((not (string-empty-p diff-str)))
+              ((not (magit--git-info-unmerged-p git-info-for-hooks))))
         (magit--git-wash-diff-lines diff-str)
       (magit--insert-diff nil
         "diff" magit-buffer-diff-args "--no-prefix"
@@ -3148,7 +3165,9 @@ It the SECTION has a different type, then do nothing."
   (unless (magit-bare-repo-p-new git-info-for-hooks)
     (magit-insert-section (staged)
       (magit-insert-heading t "Staged changes")
-      (if-let* ((diff-str (magit-info-get magit-info-staged-enum git-info-for-hooks)))
+      (if-let* ((diff-str (magit-info-get magit-info-staged-enum git-info-for-hooks))
+                ((not (string-empty-p diff-str)))
+                ((not (magit--git-info-unmerged-p git-info-for-hooks))))
           (magit--git-wash-staged diff-str)
         (magit--insert-diff nil
           "diff" "--cached" magit-buffer-diff-args "--no-prefix"

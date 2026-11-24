@@ -1,90 +1,56 @@
 #!/usr/bin/env python3
-import subprocess
-import struct
+"""Send one IPC request to magit-server and print the decoded response.
+
+Usage: python3 2.py [repo] [cmd-id] [pwd] [--server PATH]
+
+Defaults: repo = cwd, cmd-id = 1 (git status), pwd = repo.
+Only cmd-id 1 is implemented by the server; other ids get no response.
+"""
+
+import os
 import sys
-import msgpack
 
-SERVER = "/home/kohei/.emacs.d/elpa/magit/cmake-build-debug/src/magit-server"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "test", "ipc"))
 
-
-def encode_str(s: str) -> bytes:
-    b = s.encode("utf-8")
-    n = len(b)
-
-    if n <= 31:
-        return bytes([0xa0 + n]) + b
-    elif n <= 255:
-        return bytes([0xd9, n]) + b
-    elif n <= 65535:
-        return bytes([0xda]) + struct.pack(">H", n) + b
-    else:
-        return bytes([0xdb]) + struct.pack(">I", n) + b
-
-
-def encode_uint(n: int) -> bytes:
-    if 0 <= n <= 127:
-        return bytes([n])
-    elif n <= 255:
-        return bytes([0xcc, n])
-    elif n <= 65535:
-        return bytes([0xcd]) + struct.pack(">H", n)
-    else:
-        return bytes([0xce]) + struct.pack(">I", n)
-
-
-def encode_status_msg(request_id: int, cmd_id: int, default_dir: str) -> bytes:
-    body = (
-        b"\x83"
-        + b"\x00" + encode_uint(request_id)
-        + b"\x01" + encode_uint(cmd_id)
-        + b"\x02" + encode_str(default_dir)
-    )
-    return struct.pack(">I", len(body)) + body
-
-
-def read_exact(f, n):
-    data = b""
-
-    while len(data) < n:
-        chunk = f.read(n - len(data))
-        if not chunk:
-            raise EOFError("server closed connection")
-        data += chunk
-
-    return data
+import magit_ipc as ipc
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "."
-    default_dir = root.rstrip("/") + "/"
+    positional = []
+    server = None
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--server" and i + 1 < len(argv):
+            server = argv[i + 1]
+            i += 2
+        else:
+            positional.append(argv[i])
+            i += 1
 
-    proc = subprocess.Popen(
-        [SERVER, root],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        bufsize=0,
-    )
+    repo = os.path.abspath(positional[0] if positional else ".")
+    cmd = int(positional[1]) if len(positional) > 1 else ipc.CMD_GIT_STATUS
+    pwd = positional[2] if len(positional) > 2 else None
 
-    try:
-        msg = encode_status_msg(
-            request_id=1,
-            cmd_id=1,
-            default_dir=default_dir,
-        )
+    with ipc.MagitServer(repo, server=server) as srv:
+        try:
+            response = srv.request(cmd=cmd, pwd=pwd)
+        except (ipc.ReplyTimeout, ipc.ServerDied) as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
 
-        proc.stdin.write(msg)
-        proc.stdin.flush()
-
-        len_bytes = read_exact(proc.stdout, 4)
-        (body_len,) = struct.unpack(">I", len_bytes)
-
-        payload = read_exact(proc.stdout, body_len)
-
-        print(msgpack.unpackb(payload, strict_map_key=False))
-
-    finally:
-        proc.terminate()
-        proc.wait()
+    for key in sorted(response):
+        name = ipc.__dict__.get(f"KEY_{key}", "")
+        # reverse-lookup a readable name if we have one
+        for attr, val in vars(ipc).items():
+            if attr.startswith("KEY_") and val == key:
+                name = attr[4:].lower()
+                break
+        value = response[key]
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        print(f"{name or key} ({key}): {value!r}")
 
 
 if __name__ == "__main__":
