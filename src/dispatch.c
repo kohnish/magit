@@ -1,7 +1,6 @@
 #include <git2.h>
 #include <git2/sys/errors.h>
 #include <inttypes.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,13 +15,34 @@
 #include "repo.h"
 #include "util.h"
 
+/* Parallel task pattern - each task runs as its own uv_work_t with its
+ * own repo handle.  OWNER points back at the enclosing request so the
+ * after-work callback (always on the loop thread) can count completions. */
 typedef struct {
-    uv_work_t req;
+    const char *repo_path;
+    int (*task_fn)(git_repository *, kstring_t *, void *);
+    kstring_t *out;
+    void *arg;
+    const char *name;
+    int optional;
+    int result;
+    uint64_t duration_ms;
+    void *owner;
+} parallel_task_t;
+
+#define BUNDLE_TASK_COUNT 19
+
+typedef struct {
+    uv_work_t req;              /* phase-2 work; after_git_root is its callback */
+    uv_work_t works[BUNDLE_TASK_COUNT];
+    parallel_task_t tasks[BUNDLE_TASK_COUNT];
+    int pending;
+    int queue_failed;
+    uv_loop_t *loop;
     uint64_t id;
     kstring_t *pwd;
     kstring_t *repo_path;
     kstring_t *dot_git_dir;
-    git_repository *repo;
     kstring_t *root;
     kstring_t *rev_head;
     kstring_t *list_z;
@@ -54,9 +74,6 @@ typedef struct {
 } git_root_req_T;
 static void git_root_request_cleanup(git_root_req_T **req) {
     if (req && *req) {
-        if ((*req)->repo) {
-            git_repository_free((*req)->repo);
-        }
         if ((*req)->pwd) {
             free((*req)->pwd->s);
             free((*req)->pwd);
@@ -155,30 +172,33 @@ static void git_root_request_cleanup(git_root_req_T **req) {
 
 #define GIT_ROOT_REQUEST_CLEANUP __attribute__((cleanup(git_root_request_cleanup)))
 
-/* Parallel task pattern - each task runs in its own thread with its own repo handle */
-typedef struct {
-    const char *repo_path;
-    int (*task_fn)(git_repository *, kstring_t *, void *);
-    kstring_t *out;
-    void *arg;
-    const char *name;
-    int optional;
-    int result;
-    uint64_t duration_ms;
-} parallel_task_t;
+/* ---- cmd=1 bundle: staged uv_work fan-out (no pthreads) ----
+ *
+ * Phase 1: BUNDLE_TASK_COUNT independent task_* getters each run as
+ *          their own uv_work_t on the libuv threadpool; each opens its
+ *          own git_repository (libgit2 objects aren't shareable across
+ *          threads).  bundle_task_after always runs on the loop thread
+ *          and counts down data->pending; the last completion queues
+ *          phase 2.
+ * Phase 2: one uv_work runs the dependent lookups sequentially
+ *          (rev-head, branch, upstream, upstream-subj, head-log-line,
+ *          gating) on a single repo handle; after_git_root then
+ *          assembles and sends the magit_res_T response.
+ */
 
-static void *parallel_task_runner(void *arg) {
-    parallel_task_t *task = (parallel_task_t *)arg;
+static void bundle_task_worker(uv_work_t *req) {
+    parallel_task_t *task = req->data;
     uint64_t t0 = gh_now_ms();
     git_repository *repo = NULL;
 
     int open_ret = git_repository_open_ext(&repo, task->repo_path, 0, NULL);
     if (open_ret < 0) {
         GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_ERROR, open_ret,
-                          "git_repository_open_ext(%s) in parallel task", task->repo_path);
+                          "git_repository_open_ext(%s) in bundle task",
+                          task->repo_path);
         task->result = open_ret;
         task->duration_ms = gh_now_ms() - t0;
-        return NULL;
+        return;
     }
 
     git_error_clear();
@@ -186,146 +206,96 @@ static void *parallel_task_runner(void *arg) {
     git_repository_free(repo);
 
     task->duration_ms = gh_now_ms() - t0;
-    gh_log_step(__func__, __LINE__, task->name, task->result,
-                task->duration_ms, task->optional);
-    return NULL;
 }
 
-/* Helper to run tasks in parallel - define array first, then run */
-#define RUN_PARALLEL_TASKS(tasks, n_tasks) do { \
-    pthread_t threads[n_tasks]; \
-    for (int i = 0; i < n_tasks; i++) { \
-        pthread_create(&threads[i], NULL, parallel_task_runner, &tasks[i]); \
-    } \
-    for (int i = 0; i < n_tasks; i++) { \
-        pthread_join(threads[i], NULL); \
-    } \
-} while(0)
+static void bundle_phase2_worker(uv_work_t *req);
+static void bundle_phase2_queue(git_root_req_T *data);
+static void after_git_root(uv_work_t *req, int status);
 
-/* For non-parallel tasks that need g_repo directly */
-#define RUN_TASK(name, task, out, arg) \
-    ({ \
-        uint64_t t0_ = gh_now_ms(); \
-        git_error_clear(); \
-        int ret_ = task(g_repo, out, arg); \
-        gh_log_step(__func__, __LINE__, name, ret_, gh_now_ms() - t0_, 0); \
-        ret_; \
-    })
+static void bundle_task_after(uv_work_t *req, int status) {
+    parallel_task_t *task = req->data;
+    git_root_req_T *data = task->owner;
+    if (status != 0) {
+        GH_LOG_ERROR("request %" PRIu64 ": bundle task %s did not complete: %s (%d)",
+                     data->id, task->name, uv_strerror(status), status);
+        task->result = -1;
+    }
+    gh_log_step(__func__, __LINE__, task->name, task->result,
+                task->duration_ms, task->optional);
+    if (--data->pending == 0) {
+        if (data->queue_failed) {
+            msgpack_handler_send_error(data->id, "failed to queue request");
+            git_root_request_cleanup(&data);
+            return;
+        }
+        bundle_phase2_queue(data);
+    }
+}
 
-#define RUN_TASK_OPT(name, task, out, arg) \
-    ({ \
-        uint64_t t0_ = gh_now_ms(); \
-        git_error_clear(); \
-        int ret_ = task(g_repo, out, arg); \
-        gh_log_step(__func__, __LINE__, name, ret_, gh_now_ms() - t0_, 1); \
-        ret_; \
-    })
-static void git_root_worker(uv_work_t *req) {
+static void bundle_phase2_queue(git_root_req_T *data) {
+    uv_loop_t *loop = data->loop;
+    int ret = uv_queue_work(loop, &data->req, bundle_phase2_worker,
+                            after_git_root);
+    if (ret == 0) {
+        xfer(data); /* until after_git_root */
+    } else {
+        GH_LOG_ERROR("request %" PRIu64 ": phase-2 uv_queue_work failed: %s (%d)",
+                     data->id, uv_strerror(ret), ret);
+        msgpack_handler_send_error(data->id, "failed to queue request");
+        git_root_request_cleanup(&data);
+    }
+}
+
+/* Sequential dependent lookups on one repo handle. */
+static void bundle_phase2_worker(uv_work_t *req) {
     git_root_req_T *data = req->data;
     const uint64_t id = data->id;
     const uint64_t t_start = gh_now_ms();
-    git_repository *g_repo = NULL;
+    git_repository *repo = NULL;
 
-    GH_LOG_DEBUG("request %" PRIu64 ": worker started", id);
+    GH_LOG_DEBUG("request %" PRIu64 ": phase-2 worker started", id);
 
-    int open_ret = git_repository_open_ext(&g_repo, data->repo_path->s, 0, NULL);
+    int open_ret = git_repository_open_ext(&repo, data->repo_path->s, 0, NULL);
     if (open_ret < 0) {
         GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_ERROR, open_ret,
                           "git_repository_open_ext(%s)", data->repo_path->s);
-        return;
+        return; /* result stays -1 */
     }
-    data->repo = g_repo;
 
     /* Load commit-graph for fast history queries */
-    load_commit_graph(g_repo);
+    load_commit_graph(repo);
 
-    const char *root = git_repository_workdir(g_repo);
+#define BUNDLE_STEP(name, task_fn, out, arg, opt) \
+    ({ \
+        uint64_t t0_ = gh_now_ms(); \
+        git_error_clear(); \
+        int ret_ = task_fn(repo, out, arg); \
+        gh_log_step(__func__, __LINE__, name, ret_, gh_now_ms() - t0_, opt); \
+        ret_; \
+    })
+
+    const char *root = git_repository_workdir(repo);
     char oid_str[GIT_OID_MAX_HEXSIZE + 1];
 
-    /* Phase 1: Independent tasks - all run in parallel */
-    data->list_z = str_create(NULL, 0);
-    data->head_log_line = str_create(NULL, 0);
-    data->subj = str_create(NULL, 0);
-    data->tag_desc = str_create(NULL, 0);
-    data->opt_tag_desc_head = str_create(NULL, 0);
-    data->worktree_porcelain = str_create(NULL, 0);
-    data->config_status_show_untracked_files = str_create(NULL, 0);
-    data->status = str_create(NULL, 0);
-    data->diff = str_create(NULL, 0);
-    data->staged = str_create(NULL, 0);
-    data->stash = str_create(NULL, 0);
-    data->branches = str_create(NULL, 0);
-    data->revision_by_idx = str_create(NULL, 0);
-    data->logs = str_create(NULL, 0);
-    data->rev_short_head = str_create(NULL, 0);
-    data->tag_master = str_create(NULL, 0);
-    data->tag_origin_master = str_create(NULL, 0);
-    data->tag_origin_head = str_create(NULL, 0);
-    data->origin_head = str_create(NULL, 0);
-    data->upstream_branch_master = str_create(NULL, 0);
+    int rev_ret = BUNDLE_STEP("rev_head", task_rev_head, NULL, oid_str, 0);
 
-    parallel_task_t tasks[] = {
-        {data->repo_path->s, task_config_list_z, data->list_z, NULL, "config_list_z", 0, 0, 0},
-        {data->repo_path->s, task_head_subject, data->subj, NULL, "head_subject", 0, 0, 0},
-        {data->repo_path->s, task_tag_desc, data->tag_desc, NULL, "tag_desc", 1, 0, 0},
-        {data->repo_path->s, task_tag_desc_if_match, data->opt_tag_desc_head, NULL, "tag_desc_if_match", 0, 0, 0},
-        {data->repo_path->s, task_worktrees_porcelain, data->worktree_porcelain, NULL, "worktrees_porcelain", 0, 0, 0},
-        {data->repo_path->s, task_config_show_untracked, data->config_status_show_untracked_files, NULL, "config_show_untracked_files", 0, 0, 0},
-        {data->repo_path->s, task_status_porcelain_z, data->status, NULL, "status_porcelain_z", 0, 0, 0},
-        {data->repo_path->s, task_diff_patch, data->diff, NULL, "diff_patch", 0, 0, 0},
-        {data->repo_path->s, task_staged, data->staged, NULL, "staged", 0, 0, 0},
-        {data->repo_path->s, task_stash_oid, data->stash, NULL, "stash_oid", 1, 0, 0},
-        {data->repo_path->s, task_branch_list, data->branches, NULL, "branch_list", 0, 0, 0},
-        {data->repo_path->s, task_rev_parse_verify, data->revision_by_idx, NULL, "rev_parse_verify", 1, 0, 0},
-        {data->repo_path->s, task_log, data->logs, NULL, "log", 0, 0, 0},
-        {data->repo_path->s, task_rev_parse_short_head, data->rev_short_head, NULL, "rev_parse_short_head", 0, 0, 0},
-        {data->repo_path->s, task_tag_master, data->tag_master, NULL, "tag_master", 1, 0, 0},
-        {data->repo_path->s, task_tag_origin_master, data->tag_origin_master, NULL, "tag_origin_master", 1, 0, 0},
-        {data->repo_path->s, task_tag_origin_head, data->tag_origin_head, NULL, "tag_origin_head", 1, 0, 0},
-        {data->repo_path->s, task_origin_head, data->origin_head, NULL, "origin_head", 1, 0, 0},
-        {data->repo_path->s, task_upstream_branch_master, data->upstream_branch_master, NULL, "upstream_branch_master", 1, 0, 0}
-    };
+    data->is_bare = git_repository_is_bare(repo) ? 1 : 0;
 
-    RUN_PARALLEL_TASKS(tasks, 19);
-
-    /* Extract results from parallel tasks */
-    int list_z_ret = tasks[0].result;
-    int subj_ret = tasks[1].result;
-    int tag_desc_ret = tasks[2].result;
-    int opt_tag_desc_head_ret = tasks[3].result;
-    int worktree_porcelain_ret = tasks[4].result;
-    int config_status_show_untracked_files_ret = tasks[5].result;
-    int status_ret = tasks[6].result;
-    int diff_ret = tasks[7].result;
-    int staged_ret = tasks[8].result;
-    int stash_ret = tasks[9].result;
-    int branches_ret = tasks[10].result;
-    int revision_ret = tasks[11].result;
-    int logs_ret = tasks[12].result;
-    int rev_short_head = tasks[13].result;
-    int tag_master = tasks[14].result;
-    int tag_origin_master_ret = tasks[15].result;
-    int tag_origin_head_ret = tasks[16].result;
-    int origin_head_ret = tasks[17].result;
-    int upstream_branch_master_ret = tasks[18].result;
-
-    /* rev_head needs to run in main thread (uses oid_str buffer) */
-    int rev_ret = RUN_TASK("rev_head", task_rev_head, NULL, oid_str);
-
-    data->is_bare = git_repository_is_bare(g_repo) ? 1 : 0;
-
-    /* Phase 2: Tasks that depend on branch */
-    data->branch = str_create(NULL, 0);
-    int branch_ret = RUN_TASK_OPT("symbolic_ref_short_head", task_symbolic_ref_short_head, data->branch, NULL);
+    /* Tasks that depend on branch */
+    int branch_ret = BUNDLE_STEP("symbolic_ref_short_head",
+                                 task_symbolic_ref_short_head,
+                                 data->branch, NULL, 1);
     if (branch_ret != 0)
         GH_LOG_DEBUG("request %" PRIu64 ": no current branch (detached HEAD?) rc=%d, "
                      "branch left empty", id, branch_ret);
 
-    /* Phase 3: Tasks that depend on upstream_branch */
-    data->upstream_branch = str_create(NULL, 0);
+    /* Tasks that depend on upstream_branch */
     int upstream_branch_ret = -1;
     if (branch_ret == 0) {
-        upstream_branch_ret = RUN_TASK_OPT("branch_upstream_name", task_branch_upstream_name, data->upstream_branch, data->branch->s);
+        upstream_branch_ret = BUNDLE_STEP("branch_upstream_name",
+                                          task_branch_upstream_name,
+                                          data->upstream_branch,
+                                          data->branch->s, 1);
         if (upstream_branch_ret != 0)
             GH_LOG_DEBUG("request %" PRIu64 ": branch '%s' has no upstream rc=%d",
                          id, data->branch->s, upstream_branch_ret);
@@ -333,15 +303,28 @@ static void git_root_worker(uv_work_t *req) {
         GH_LOG_DEBUG("request %" PRIu64 ": skipping upstream lookup, no current branch", id);
     }
 
-    /* Phase 4: Tasks that depend on upstream_subj */
-    data->upstream_subj = str_create(NULL, 0);
+    /* Tasks that depend on upstream_subj */
     int upstream_subj_ret = -1;
     if (upstream_branch_ret == 0) {
         char target_str[] = "refs/remotes/";
         STR_CLEANUP kstring_t *target = str_create(target_str, sizeof(target_str) - 1);
         kputs(data->upstream_branch->s, target);
-        upstream_subj_ret = RUN_TASK_OPT("upstream_subj", task_upstream_subj, data->upstream_subj, target->s);
+        upstream_subj_ret = BUNDLE_STEP("upstream_subj", task_upstream_subj,
+                                        data->upstream_subj, target->s, 1);
     }
+
+    parallel_task_t *t = data->tasks;
+    int tag_desc_ret = t[2].result;
+    int opt_tag_desc_head_ret = t[3].result;
+    int worktree_porcelain_ret = t[4].result;
+    int config_status_show_untracked_files_ret = t[5].result;
+    int list_z_ret = t[0].result;
+    int subj_ret = t[1].result;
+    int status_ret = t[6].result;
+    int diff_ret = t[7].result;
+    int staged_ret = t[8].result;
+    int branches_ret = t[10].result;
+    int logs_ret = t[12].result;
 
     if (tag_desc_ret != 0) {
         /* `git describe --tags` fails when no tag is reachable. That is not an
@@ -356,7 +339,7 @@ static void git_root_worker(uv_work_t *req) {
         /* `%h %s' like `git log -1 --format="%h %s" HEAD': abbreviated
          * hash, then the subject. */
         git_object *head_obj = NULL;
-        int short_id_ret = git_revparse_single(&head_obj, data->repo, "HEAD");
+        int short_id_ret = git_revparse_single(&head_obj, repo, "HEAD");
         if (short_id_ret == 0) {
             git_buf sid = GIT_BUF_INIT;
             if (git_object_short_id(&sid, head_obj) == 0) {
@@ -388,8 +371,11 @@ static void git_root_worker(uv_work_t *req) {
         GH_LOG_WARN("request %" PRIu64 ": non-fatal step failures: diff=%d staged=%d "
                     "branches=%d log=%d", id, diff_ret, staged_ret, branches_ret, logs_ret);
 
-    GH_LOG_DEBUG("request %" PRIu64 ": worker finished, result=%d, total %" PRIu64 " ms",
+    git_repository_free(repo);
+
+    GH_LOG_DEBUG("request %" PRIu64 ": phase-2 worker finished, result=%d, total %" PRIu64 " ms",
                  id, data->result, gh_now_ms() - t_start);
+#undef BUNDLE_STEP
 }
 
 static void after_git_root(uv_work_t *req, int status) {
@@ -441,7 +427,7 @@ static void after_git_root(uv_work_t *req, int status) {
 }
 
 int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) {
-    /* calloc: the worker may return early, and cleanup must only ever see
+    /* calloc: the workers may return early, and cleanup must only ever see
      * NULL or valid pointers in the fields it did not get to. */
     GIT_ROOT_REQUEST_CLEANUP git_root_req_T *data = calloc(1, sizeof(*data));
     if (!data) {
@@ -452,6 +438,8 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     data->pwd = pwd;
     data->id = id;
     data->result = -1;
+    data->loop = loop;
+    data->req.data = data;
     if (!g_repo) {
         GH_LOG_ERROR("request %" PRIu64 ": no repository is open "
                      "(git_handler_repo_init not called or failed)", (uint64_t)id);
@@ -469,19 +457,82 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     data->repo_path = str_create(repo_path, strlen(repo_path));
     if (g_dot_git_dir)
         data->dot_git_dir = str_create(g_dot_git_dir->s, g_dot_git_dir->l);
-    data->req.data = data;
+
+    /* All output kstrings are created up front; phase-1 tasks fill
+     * theirs, phase 2 fills root/rev_head/head_log_line/version and
+     * the dependent branch/upstream fields. */
+    data->list_z = str_create(NULL, 0);
+    data->head_log_line = str_create(NULL, 0);
+    data->subj = str_create(NULL, 0);
+    data->tag_desc = str_create(NULL, 0);
+    data->opt_tag_desc_head = str_create(NULL, 0);
+    data->worktree_porcelain = str_create(NULL, 0);
+    data->config_status_show_untracked_files = str_create(NULL, 0);
+    data->status = str_create(NULL, 0);
+    data->diff = str_create(NULL, 0);
+    data->staged = str_create(NULL, 0);
+    data->stash = str_create(NULL, 0);
+    data->branches = str_create(NULL, 0);
+    data->revision_by_idx = str_create(NULL, 0);
+    data->logs = str_create(NULL, 0);
+    data->rev_short_head = str_create(NULL, 0);
+    data->tag_master = str_create(NULL, 0);
+    data->tag_origin_master = str_create(NULL, 0);
+    data->tag_origin_head = str_create(NULL, 0);
+    data->origin_head = str_create(NULL, 0);
+    data->upstream_branch_master = str_create(NULL, 0);
+    data->branch = str_create(NULL, 0);
+    data->upstream_branch = str_create(NULL, 0);
+    data->upstream_subj = str_create(NULL, 0);
+
+    const char *rp = data->repo_path->s;
+    parallel_task_t *tk = data->tasks;
+    tk[0]  = (parallel_task_t){rp, task_config_list_z, data->list_z, NULL, "config_list_z", 0, 0, 0, data};
+    tk[1]  = (parallel_task_t){rp, task_head_subject, data->subj, NULL, "head_subject", 0, 0, 0, data};
+    tk[2]  = (parallel_task_t){rp, task_tag_desc, data->tag_desc, NULL, "tag_desc", 1, 0, 0, data};
+    tk[3]  = (parallel_task_t){rp, task_tag_desc_if_match, data->opt_tag_desc_head, NULL, "tag_desc_if_match", 0, 0, 0, data};
+    tk[4]  = (parallel_task_t){rp, task_worktrees_porcelain, data->worktree_porcelain, NULL, "worktrees_porcelain", 0, 0, 0, data};
+    tk[5]  = (parallel_task_t){rp, task_config_show_untracked, data->config_status_show_untracked_files, NULL, "config_show_untracked_files", 0, 0, 0, data};
+    tk[6]  = (parallel_task_t){rp, task_status_porcelain_z, data->status, NULL, "status_porcelain_z", 0, 0, 0, data};
+    tk[7]  = (parallel_task_t){rp, task_diff_patch, data->diff, NULL, "diff_patch", 0, 0, 0, data};
+    tk[8]  = (parallel_task_t){rp, task_staged, data->staged, NULL, "staged", 0, 0, 0, data};
+    tk[9]  = (parallel_task_t){rp, task_stash_oid, data->stash, NULL, "stash_oid", 1, 0, 0, data};
+    tk[10] = (parallel_task_t){rp, task_branch_list, data->branches, NULL, "branch_list", 0, 0, 0, data};
+    tk[11] = (parallel_task_t){rp, task_rev_parse_verify, data->revision_by_idx, NULL, "rev_parse_verify", 1, 0, 0, data};
+    tk[12] = (parallel_task_t){rp, task_log, data->logs, NULL, "log", 0, 0, 0, data};
+    tk[13] = (parallel_task_t){rp, task_rev_parse_short_head, data->rev_short_head, NULL, "rev_parse_short_head", 0, 0, 0, data};
+    tk[14] = (parallel_task_t){rp, task_tag_master, data->tag_master, NULL, "tag_master", 1, 0, 0, data};
+    tk[15] = (parallel_task_t){rp, task_tag_origin_master, data->tag_origin_master, NULL, "tag_origin_master", 1, 0, 0, data};
+    tk[16] = (parallel_task_t){rp, task_tag_origin_head, data->tag_origin_head, NULL, "tag_origin_head", 1, 0, 0, data};
+    tk[17] = (parallel_task_t){rp, task_origin_head, data->origin_head, NULL, "origin_head", 1, 0, 0, data};
+    tk[18] = (parallel_task_t){rp, task_upstream_branch_master, data->upstream_branch_master, NULL, "upstream_branch_master", 1, 0, 0, data};
+
     GH_LOG_DEBUG("request %" PRIu64 ": queueing git status for pwd=%s", (uint64_t)id,
                  (pwd && pwd->s) ? pwd->s : "(null)");
-    uv_work_t *req = &data->req;
-    int ret = uv_queue_work(loop, req, git_root_worker, after_git_root);
-    if (ret == 0) {
-        xfer(data); // until after_git_root
-    } else {
-        GH_LOG_ERROR("request %" PRIu64 ": uv_queue_work failed: %s (%d)", (uint64_t)id,
-                     uv_strerror(ret), ret);
-        msgpack_handler_send_error(id, "failed to queue request");
+
+    /* Fan out phase 1.  pending counts only works that actually
+     * queued; a failure marks queue_failed and the last completion
+     * reports the error instead of running phase 2. */
+    for (int i = 0; i < BUNDLE_TASK_COUNT; i++) {
+        data->works[i].data = &data->tasks[i];
+        int ret = uv_queue_work(loop, &data->works[i],
+                                bundle_task_worker, bundle_task_after);
+        if (ret == 0) {
+            data->pending++;
+        } else {
+            GH_LOG_ERROR("request %" PRIu64 ": uv_queue_work(task %d) failed: %s (%d)",
+                         (uint64_t)id, i, uv_strerror(ret), ret);
+            data->queue_failed = 1;
+            data->tasks[i].result = -1;
+        }
     }
-    return ret;
+    if (data->pending == 0) {
+        /* Nothing queued at all: fail immediately. */
+        msgpack_handler_send_error(id, "failed to queue request");
+        return -1;
+    }
+    xfer(data); /* owned by the works until after_git_root */
+    return 0;
 }
 
 /* ========================================================================

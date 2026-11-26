@@ -2,7 +2,7 @@
 #include <git2/sys/errors.h>
 #include <errno.h>
 #include <inttypes.h>
-#include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,12 +11,13 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <uv.h>
 #include "platform.h"
 #include "log.h"
 
 static gh_log_level_t g_log_level = GH_LOG_LEVEL_INFO;
 static FILE *g_log_fp = NULL; /* NULL means stderr */
-static pthread_once_t g_log_once = PTHREAD_ONCE_INIT;
+static atomic_int g_log_state = 0; /* 0=uninit, 1=initializing, 2=done */
 
 static const char *gh_log_level_name(gh_log_level_t level) {
     switch (level) {
@@ -61,6 +62,21 @@ static void gh_log_init_once(void) {
     }
 }
 
+/* One-shot init without pthreads: first caller initializes, others
+ * spin until done.  The critical section is a getenv/fopen — tiny. */
+static void gh_log_ensure_init(void) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&g_log_state, &expected, 1,
+                                                memory_order_acq_rel,
+                                                memory_order_relaxed)) {
+        gh_log_init_once();
+        atomic_store_explicit(&g_log_state, 2, memory_order_release);
+    } else {
+        while (atomic_load_explicit(&g_log_state, memory_order_acquire) != 2)
+            ;
+    }
+}
+
 void gh_log(gh_log_level_t level, const char *func, int line,
                    const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 
@@ -74,7 +90,7 @@ void gh_log(gh_log_level_t level, const char *func, int line,
     va_list ap;
     int n;
 
-    pthread_once(&g_log_once, gh_log_init_once);
+    gh_log_ensure_init();
     if (level < g_log_level)
         return;
 
@@ -88,7 +104,7 @@ void gh_log(gh_log_level_t level, const char *func, int line,
 
     n = snprintf(buf, sizeof(buf), "%s.%03ld [%-5s] [%lu] %s:%d: %s\n",
                  ts, now.tv_nsec / 1000000L, gh_log_level_name(level),
-                 (unsigned long)(uintptr_t)pthread_self(), func, line, msg);
+                 (unsigned long)uv_thread_self(), func, line, msg);
     if (n < 0)
         return;
     if ((size_t)n >= sizeof(buf)) {   /* truncated: keep the trailing newline */
@@ -145,4 +161,3 @@ void gh_log_step(const char *func, int line, const char *name, int rc,
     gh_log(level, func, line, "step %s: rc=%d in %" PRIu64 " ms%s", name, rc, ms,
            slow ? " (slow)" : "");
 }
-

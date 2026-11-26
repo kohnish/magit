@@ -144,17 +144,36 @@ Progress (first pass landed):
 Measured on linux.git (warm): git-CLI 0.55s, legacy bundle 0.64s,
 lazy+prefetch **0.42s**; clean repos skip both diff ops entirely.
 
-## Phase 3 — concurrency
+## Phase 3 — concurrency (libuv-native, no pthreads)
 
-- [ ] Replace per-request `pthread_create` ×19 + per-task
-      `git_repository_open_ext` with a persistent worker pool
-      (`src/pool.c`): N threads (default `min(8, nproc())`), each lazily opens
-      and caches its own `git_repository` (libgit2 objects are not shareable
-      across threads). Dispatch via mutex + condvar job queue.
-- [ ] Cheap lookups (rev-parse, tag oids, config) run inline on the worker or
-      are batched — they should not each spawn a thread.
-- [ ] Status/diff/scan ops may still fan out internally where profitable,
-      but share one index/status scan instead of three independent ones.
+libuv's own threadpool (`uv_queue_work`, `UV_THREADPOOL_SIZE=16` set
+in `magit_server.c`) is the worker pool — do **not** hand-roll
+`src/pool.c`. Each op already runs as one `uv_work_t`.
+
+- [x] Removed the last pthread users — the server now builds without
+      any pthread dependency (libuv threadpool only):
+      - `parallel_task_t`/`RUN_PARALLEL_TASKS` in `dispatch.c`
+        → `cmd=1` bundle is staged `uv_work_t` fan-out:
+        `bundle_task_worker`/`bundle_task_after` run the 19 phase-1
+        getters as individual works (each opens its own repo, as
+        before); `data->pending` counts down on the loop thread and
+        the last completion queues `bundle_phase2_worker`, which runs
+        the dependent lookups (rev-head → branch → upstream →
+        upstream-subj → head-log-line → gating) on one repo handle.
+        `after_git_root` assembles the response as before.
+      - `pthread_once`/`pthread_self` in `log.c` → `atomic_int`
+        one-shot init (`gh_log_ensure_init`) + `uv_thread_self()`.
+- [x] Per-thread `git_repository` caching: **skipped — unnecessary**.
+      `git_repository_open_ext` measured ~1 ms/op on linux.git (lazy
+      open; refs/objects read on demand). If profiling ever shows it
+      mattering, revisit then.
+- [x] Cheap lookups already run as single ops on the pool — no
+      per-op thread spawn exists anymore (that was pthread-era).
+- [ ] Status/diff/scan ops may still fan out internally where
+      profitable, but share one index/status scan instead of three
+      independent ones (libgit2 `git_status_list_new` reuse).
+      Deferred — ops are already parallel via the threadpool; revisit
+      if profiling shows scan cost dominating.
 
 ## Phase 4 — elisp consolidation & naming unification
 
