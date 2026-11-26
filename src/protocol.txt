@@ -1,0 +1,99 @@
+# magit-server protocol constants — single source of truth.
+#
+# This file is parsed by src/gen_protocol.py, which generates:
+#   - codes.h            (C enums, into the CMake build dir)
+#   - lisp/magit-protocol.el  (elisp defconsts)
+# Do not edit the generated files by hand; edit this file and rerun
+#   python3 src/gen_protocol.py
+#
+# Sections:
+#   [keys]    legacy status-bundle response fields / lazy git-info alist
+#             keys.  <wire-key> <C enum suffix> <elisp defconst suffix>
+#   [request] request map keys (MSGKEY)
+#   [opres]   op-result envelope keys (MAGIT_OP_KEY)
+#   [ops]     op name -> C implementation function
+#   [errors]  protocol error codes (ERR)
+
+[keys]
+0	ID	id
+1	GIT_ROOT	root
+2	REV_HEAD	head
+3	MAGIT_EXTENSION	magit-extensions
+4	LIST_Z	list-z
+5	BRANCH	branch
+6	HEAD_LOG_LINE	head-log-line
+7	UPSTREAM_BRANCH	upstream-branch
+8	UPSTREAM_SUBJ	upstream-subj
+9	TAG_DESC	tag-desc
+10	OPT_TAG_DESC_HEAD	opt-tag-desc-head
+11	VERSION	version
+12	WORKTREE_PORCELAIN	worktree-porcelain
+13	DOT_GIT_DIR	dot-git-dir
+14	CONFIG_STATUS_SHOW_UNTRACKED_FILES	config-status-show-untracked-files
+15	STATUS	status
+16	DIFF	diff
+17	STAGED	staged
+18	IS_BARE	is-bare
+19	STASH	stash
+20	BRANCHES	branches
+21	REV_IDX	rev-by-idx
+22	LOGS	logs
+23	REV_SHORT_HEAD	rev-short-head
+24	TAG_MASTER	tag-master
+25	TAG_ORIGIN_MASTER	tag-origin-master
+26	ORIGIN_HEAD	origin-head
+27	TAG_ORIGIN_HEAD	tag-origin-head
+28	UPSTREAM_BRANCH_MASTER	upstream-branch-master
+29	ERROR	error
+
+[request]
+0	ID_UINT	id
+1	CMD_UINT	cmd
+2	PWD_STR	pwd
+3	OP_STR	op
+4	ARGS_MAP	args
+
+[opres]
+0	ID	id
+1	OK	ok
+2	DATA	data
+
+[cmd]
+1	GIT_STATUS
+
+[ops]
+status	op_status
+worktrees	op_worktrees
+untracked-config	op_untracked_config
+config-list	op_config_list
+head-subject	op_head_subject
+symbolic-head	op_symbolic_head
+rev-short-head	op_rev_short_head
+rev-by-idx	op_rev_by_idx
+origin-head	op_origin_head
+tag-master	op_tag_master
+tag-origin-master	op_tag_origin_master
+tag-origin-head	op_tag_origin_head
+upstream-branch-master	op_upstream_branch_master
+describe	op_describe
+describe-head	op_describe_head
+rev-head	op_rev_head
+rev-parse	op_rev_parse
+config-get	op_config_get
+branch-upstream	op_branch_upstream
+upstream-subj	op_upstream_subj
+head-log-line	op_head_log_line
+is-bare	op_is_bare
+dot-git-dir	op_dot_git_dir
+diff-worktree	op_diff_worktree
+diff-staged	op_diff_staged
+branches	op_branches
+logs	op_logs
+stash	op_stash
+
+[errors]
+1	INVALID_KEY_TYPE
+2	INVALID_KEY_VAL_TYPE
+3	INVALID_CMD_VAL_TYPE
+4	INVALID_PWD_VAL_TYPE
+5	UNEXPECTED_MSG

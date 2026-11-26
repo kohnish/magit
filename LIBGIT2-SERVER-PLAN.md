@@ -294,12 +294,18 @@ renames only — no opportunistic refactors in the same commit.
 
 ## Phase 5 — codegen for shared constants
 
-- [ ] Single source of truth for protocol constants (op names, response keys,
-      error codes). Generate `src/codes.h` via CMake `configure_file` or a
-      small script; generate the matching elisp `defconst`s (e.g.
-      `magit-info-*-enum` in `magit-status.el`) from the same source so the
-      two sides cannot drift.
-- [ ] `codes.h` is currently checked in and hand-edited — make it generated.
+- [x] Single source of truth: `src/protocol.txt` (sections `[keys]`,
+      `[request]`, `[opres]`, `[cmd]`, `[ops]`, `[errors]`).
+      `src/gen_protocol.py` generates `src/codes.h` (all five enums:
+      ERR, MSGKEY, MAGIT_OP_KEY, CMD, MAGIT_RES_KEY — the last two moved
+      out of `msgpack_handler.h`, which now just includes `codes.h`)
+      and `lisp/magit-protocol.el` (`magit-info-*-enum` defconsts plus
+      `magit-op-<name>` op-name strings). Regenerate with
+      `python3 src/gen_protocol.py`; both outputs are committed
+      generated artifacts (build-time codegen via CMake remains a
+      possible later step — the elisp make build is already broken
+      upstream of this fork).
+- [x] `codes.h` is generated, not hand-edited.
 
 ## Phase 6 — elisp-side perf
 

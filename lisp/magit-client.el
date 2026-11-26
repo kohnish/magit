@@ -2,6 +2,7 @@
 
 (require 'msgpack)
 (require 'cl-lib)
+(require 'magit-protocol)
 
 (declare-function magit--git-info-worktree-changes-p "magit-diff" (git-info))
 (declare-function magit--git-info-index-changes-p "magit-diff" (git-info))
@@ -20,11 +21,6 @@
                     (logand (lsh len -8) #xff)
                     (logand len #xff))))
       (string-as-unibyte (concat prefix payload)))))
-
-(defconst magit-info-error-enum 29
-  "Response key carrying an error message instead of git-info fields.
-Sent by magit-server when a request cannot be fulfilled; the map then
-contains only the request id (key 0) and this key.")
 
 (defvar magit-server-program
   (let ((candidates
@@ -290,35 +286,6 @@ error.  ARGS, PWD work as in `magit-server-request-op'."
 ;;     ;; git --no-pager --literal-pathspecs -c core.preloadindex=true -c log.showSignature=false -c color.ui=false -c color.diff=false rev-parse --verify HEAD
 ;;     (head . "090834334dff53ff01eb176f2650bc91e4650d33")
 ;;     ))
-(defconst magit-info-root-enum 1)
-(defconst magit-info-head-enum 2)
-(defconst magit-info-magit-extensions-enum 3)
-(defconst magit-info-list-z-enum 4)
-(defconst magit-info-branch-enum 5)
-(defconst magit-info-head-log-line-enum 6)
-(defconst magit-info-upstream-branch-enum 7)
-(defconst magit-info-upstream-subj-enum 8)
-(defconst magit-info-tag-desc-enum 9)
-(defconst magit-info-opt-tag-desc-head-enum 10)
-(defconst magit-info-version-enum 11)
-(defconst magit-info-worktree-porcelain-enum 12)
-(defconst magit-info-dot-git-dir-enum 13)
-(defconst magit-info-config-status-show-untracked-files-enum 14)
-(defconst magit-info-status-enum 15)
-(defconst magit-info-diff-enum 16)
-(defconst magit-info-staged-enum 17)
-(defconst magit-info-is-bare-enum 18)
-(defconst magit-info-stash-enum 19)
-(defconst magit-info-branches-enum 20)
-(defconst magit-info-rev-by-idx-enum 21)
-(defconst magit-info-logs-enum 22)
-(defconst magit-info-rev-short-head-enum 23)
-(defconst magit-info-tag-master-enum 24)
-(defconst magit-info-tag-origin-master-enum 25)
-(defconst magit-info-origin-head-enum 26)
-(defconst magit-info-tag-origin-head-enum 27)
-(defconst magit-info-upstream-branch-master-enum 28)
-
 (defun magit-info-get (key info)
   (when info
     (let ((cell (assq key info)))

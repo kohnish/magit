@@ -4,6 +4,7 @@
 
 /* } */
 
+#include "codes.h"
 #include "kstring.h"
 #include <stdint.h>
 #include <uv.h>
@@ -40,47 +41,6 @@ typedef struct magit_res_T {
 } magit_res_T;
 
 #include <msgpack.h>
-
-enum MAGIT_RES_KEY {
-    MAGIT_RES_KEY_ID = 0,
-    MAGIT_RES_KEY_GIT_ROOT,
-    MAGIT_RES_KEY_REV_HEAD,
-    MAGIT_RES_KEY_MAGIT_EXTENSION,
-    MAGIT_RES_KEY_LIST_Z,
-    MAGIT_RES_KEY_BRANCH,
-    MAGIT_RES_KEY_HEAD_LOG_LINE,
-    MAGIT_RES_KEY_UPSTREAM_BRANCH,
-    MAGIT_RES_KEY_UPSTREAM_SUBJ,
-    MAGIT_RES_KEY_TAG_DESC,
-    MAGIT_RES_KEY_OPT_TAG_DESC_HEAD,
-    MAGIT_RES_KEY_VERSION,
-    MAGIT_RES_KEY_WORKTREE_PORCELAIN,
-    MAGIT_RES_KEY_DOT_GIT_DIR,
-    MAGIT_RES_KEY_CONFIG_STATUS_SHOW_UNTRACKED_FILES,
-    MAGIT_RES_KEY_STATUS,
-    MAGIT_RES_KEY_DIFF,
-    MAGIT_RES_KEY_STAGED,
-    MAGIT_RES_KEY_IS_BARE,
-    MAGIT_RES_KEY_STASH,
-    MAGIT_RES_KEY_BRANCHES,
-    MAGIT_RES_KEY_REV_IDX,
-    MAGIT_RES_KEY_LOGS,
-    MAGIT_RES_KEY_REV_SHORT_HEAD,
-    MAGIT_RES_KEY_TAG_MASTER,
-    MAGIT_RES_KEY_TAG_ORIGIN_MASTER,
-    MAGIT_RES_KEY_ORIGIN_HEAD,
-    MAGIT_RES_KEY_TAG_ORIGIN_HEAD,
-    MAGIT_RES_KEY_UPSTREAM_BRANCH_MASTER,
-    MAGIT_RES_KEY_ERROR,
-};
-
-/* Keys in the op-result envelope {id, ok, data}; unrelated to the
- * positional MAGIT_RES_KEY_* status-bundle schema. */
-enum MAGIT_OP_KEY {
-    MAGIT_OP_KEY_ID = 0,
-    MAGIT_OP_KEY_OK,
-    MAGIT_OP_KEY_DATA,
-};
 
 int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len);
 int msgpack_handler_send(magit_res_T *res);
