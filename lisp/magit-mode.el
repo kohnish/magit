@@ -1223,7 +1223,8 @@ if you so desire."
 
 ;; WIP: toplevel func
 (defun magit-top-level (git-info)
-  (if-let ((root (magit-info-get magit-info-root-enum git-info)))
+  (if-let ((root (and git-info
+                      (magit-info-get magit-info-root-enum git-info))))
     root
     (magit-rev-parse-safe "--show-toplevel")))
 
