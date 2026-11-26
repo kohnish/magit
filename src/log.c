@@ -10,7 +10,6 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
-#include <unistd.h>
 #include <uv.h>
 #include "platform.h"
 #include "log.h"
@@ -102,9 +101,9 @@ void gh_log(gh_log_level_t level, const char *func, int line,
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
-    n = snprintf(buf, sizeof(buf), "%s.%03ld [%-5s] [%lu] %s:%d: %s\n",
+    n = snprintf(buf, sizeof(buf), "%s.%03ld [%-5s] [%p] %s:%d: %s\n",
                  ts, now.tv_nsec / 1000000L, gh_log_level_name(level),
-                 (unsigned long)uv_thread_self(), func, line, msg);
+                 (void *)uv_thread_self(), func, line, msg);
     if (n < 0)
         return;
     if ((size_t)n >= sizeof(buf)) {   /* truncated: keep the trailing newline */

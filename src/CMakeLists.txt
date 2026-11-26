@@ -20,27 +20,35 @@ set(lib
     libuv
     libgit2
     libmsgpack-c
-    ssl
-    crypto
-    z
-    pcre
 )
 
 if(WIN32)
+    # ssl/crypto are not built on Windows (libgit2 uses USE_HTTPS=OFF)
+    # and z/pcre are only needed by libgit2's system-backend deps,
+    # which are bundled into libgit2.a on Windows.
     list(APPEND lib
+                advapi32
+                bcrypt
+                dbghelp
                 gdi32
                 iphlpapi
+                ntdll
                 psapi
                 rpcrt4
+                secur32
+                sspicli
                 userenv
                 ws2_32
                 wsock32
     )
-elseif(UNIX AND NOT APPLE)
-    list(APPEND lib
-        dl
-        pthread
-        )
+else()
+    list(APPEND lib ssl crypto z pcre)
+    if(UNIX AND NOT APPLE)
+        list(APPEND lib
+            dl
+            pthread
+            )
+    endif()
 endif()
 
 set(inc

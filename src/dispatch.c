@@ -426,7 +426,7 @@ static void after_git_root(uv_work_t *req, int status) {
     msgpack_handler_send(&res);
 }
 
-int dispatch_queue_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) {
+int dispatch_queue_status(uv_loop_t *loop, uint64_t id, kstring_t *pwd) {
     /* calloc: the workers may return early, and cleanup must only ever see
      * NULL or valid pointers in the fields it did not get to. */
     GIT_ROOT_REQUEST_CLEANUP git_root_req_T *data = calloc(1, sizeof(*data));
@@ -875,7 +875,9 @@ static void after_op(uv_work_t *req, int status) {
                                    d->err[0] ? d->err : "op failed");
         return;
     }
-    msgpack_handler_send_op_result(d->id, 1, d->data.data, d->data.size);
+    msgpack_handler_send_op_result(d->id, 1,
+                                   (const unsigned char *)d->data.data,
+                                   d->data.size);
 }
 
 int dispatch_queue_op(uv_loop_t *loop, uint64_t id, const char *op,

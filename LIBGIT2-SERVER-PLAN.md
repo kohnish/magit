@@ -333,14 +333,28 @@ vim9-fuzzy pattern) with no runtime platform checks scattered in code.
       waitpid. Runs its own private `uv_loop` synchronously (still called
       from worker threads), so the signature is unchanged and `git
       describe` stays non-blocking relative to the IPC loop.
-- [ ] pthread fan-out in `git_handler.c` (`pthread_once`,
+- [x] pthread fan-out in `git_handler.c` (`pthread_once`,
       `pthread_create`/`join` per request) → libuv `uv_queue_work` /
-      `call_once`. Overlaps with Phase 3 (thread pool).
-- [ ] Toolchain files: `cmake/toolchains/{windows,gcc,clang}.cmake`.
-- [ ] MinGW build attempt. Known likely blocker: OpenSSL (`ext/openssl`
-      ExternalProject uses perl `Configure`; needs `--target`/cross-prefix
-      handling). libgit2/libuv/msgpack-c should cross-build cleanly via
-      the existing toolchain mechanism.
+      `call_once`. Overlaps with Phase 3 (thread pool). (Done in Phase 3.)
+- [x] Toolchain files: `cmake/toolchains/{windows,gcc,clang}.cmake`.
+      `windows.cmake` prefers a real MinGW-w64 toolchain and falls back
+      to `zig cc` via generated `x86_64-w64-mingw32-*` wrapper scripts
+      (plus a `windres` wrapper around `llvm-windres` for libgit2's
+      `git2.rc`). `COMPILE_OPT` propagates the toolchain file (and the
+      wrapper bin dir) to ExternalProject sub-builds.
+- [x] Windows build: **succeeds** — `magit-server.exe` (PE32+ x86-64)
+      links and all deps cross-build. OpenSSL turned out not to be a
+      blocker: magit-server performs no network I/O, so libgit2 is built
+      with `-DUSE_HTTPS=OFF` on WIN32 and `ext/openssl` is skipped;
+      `z`/`pcre`/`ssl`/`crypto` drop off the link line (libgit2 bundles
+      zlib objects and uses its builtin regex there). Needed link libs:
+      `advapi32 bcrypt dbghelp gdi32 iphlpapi ntdll psapi rpcrt4 secur32
+      sspicli userenv ws2_32 wsock32`. Source fixes: `u_int64_t`→`uint64_t`,
+      `setenv`→`gh_setenv`, POSIX header includes moved behind
+      `platform.h` (`winsock2.h` for `ntohl` on `_WIN32`). libgit2's
+      own tests/cli are now disabled (`-DBUILD_TESTS=OFF -DBUILD_CLI=OFF`)
+      which also speeds up native builds.
+      Build: `cmake -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/windows.cmake -DENABLE_TESTS=OFF && cmake --build build-windows`.
 
 ## Verification
 

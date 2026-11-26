@@ -1,12 +1,11 @@
-#include <arpa/inet.h>
 #include <git2.h>
 #include <khash.h>
 #include <msgpack.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 #include <uv.h>
+#include "platform.h"
 #include "msgpack_handler.h"
 #include <git2/sys/errors.h>
 #include "dispatch.h"
@@ -116,7 +115,7 @@ int main(int argc, char* argv[]) {
      * would serialize ~20 ops into waves.  Must be set before the
      * threadpool initializes. */
     if (!getenv("UV_THREADPOOL_SIZE"))
-        setenv("UV_THREADPOOL_SIZE", "16", 0);
+        gh_setenv("UV_THREADPOOL_SIZE", "16");
 
     git_libgit2_init();
 
