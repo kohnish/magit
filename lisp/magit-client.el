@@ -57,6 +57,16 @@ setting this variable.")
 
 (defun magit-server-sentinel (process event git-root)
   (when (memq (process-status process) '(exit signal))
+    ;; Flush pending callbacks with an error so synchronous waiters and
+    ;; lazy git-info cells don't hang until their own timeouts.  The
+    ;; error map mirrors what the server sends for failed requests.
+    (dolist (entry (process-get process 'pending-callbacks))
+      (ignore-errors
+        (funcall (cdr entry)
+                 (list (cons 0 (car entry))
+                       (cons magit-info-error-enum
+                             (format "magit-server exited (%s)" event))))))
+    (process-put process 'pending-callbacks nil)
     (magit-server-set-buffer git-root nil)
     (magit-server-set-process git-root nil)))
 

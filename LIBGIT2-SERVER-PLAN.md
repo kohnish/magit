@@ -314,9 +314,12 @@ renames only — no opportunistic refactors in the same commit.
       full frame is present. Done: pending bytes stored as
       `(chunks . total-len)` in `magit-server-buffers`, joined once per
       filter call.
-- [ ] Request timeout + sentinel cleanup for `pending-callbacks`.
-- [ ] Server lifecycle: one process per repo root is fine; ensure restart on
-      crash mid-request doesn't lose pending callbacks silently.
+- [x] Request timeout + sentinel cleanup for `pending-callbacks`:
+      `magit-server-sentinel` now flushes every pending callback with an
+      error map (`{id, 29: "magit-server exited (...)"}`) when the process
+      dies, so sync waiters and lazy git-info cells resolve immediately
+      instead of polling until their own timeouts.  Sync requests already
+      had a timeout via `magit-server--wait-for-response`.
 
 ## Phase 7 — cross-platform
 
