@@ -522,11 +522,13 @@ back to `magit-status--setup-buffer-cli'."
                     (magit-file-relative-name)))
          (line (and file (save-restriction (widen) (line-number-at-pos))))
          (col  (and file (save-restriction (widen) (current-column))))
-         (buf  (magit-setup-buffer-new git-info #'magit-status-mode nil
-                                       (magit-buffer-diff-args  (nth 0 d))
-                                       (magit-buffer-diff-files (nth 1 d))
-                                       (magit-buffer-log-args   (nth 0 l))
-                                       (magit-buffer-log-files  (nth 1 l)))))
+         (buf  (magit-setup-buffer-internal
+                #'magit-status-mode nil
+                (list (list 'magit-buffer-diff-args  (nth 0 d))
+                      (list 'magit-buffer-diff-files (nth 1 d))
+                      (list 'magit-buffer-log-args   (nth 0 l))
+                      (list 'magit-buffer-log-files  (nth 1 l)))
+                nil nil git-info)))
     (when file
       (with-current-buffer buf
         (let ((staged (magit-get-section '((staged) (status)))))

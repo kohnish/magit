@@ -94,9 +94,9 @@ if(ENABLE_TESTS)
     target_compile_options(${test_executable_name} PRIVATE
         ${compile_opt}
     )
-#     target_include_directories(${test_executable_name} SYSTEM PRIVATE
-#         ${inc}
-#     )
+    target_include_directories(${test_executable_name} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
     target_link_libraries(${test_executable_name}
         ${lib}
     )

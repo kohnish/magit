@@ -11,7 +11,7 @@
 #include "ops.h"
 #include "util.h"
 
-static int git_config_list_z(git_repository *repo, kstring_t *out) {
+static int config_list_z(git_repository *repo, kstring_t *out) {
     git_config *cfg = NULL;
     git_config_iterator *iter = NULL;
     git_config_entry *entry = NULL;
@@ -49,5 +49,5 @@ static int git_config_list_z(git_repository *repo, kstring_t *out) {
 }
 
 int task_config_list_z(git_repository *repo, kstring_t *out, void *arg) {
-    return git_config_list_z(repo, out);
+    return config_list_z(repo, out);
 }

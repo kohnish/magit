@@ -12,11 +12,11 @@
 #include "util.h"
 
 /* git rev-parse --verify refs/stash */
-static int get_stash_oid(git_repository *repo, kstring_t *out) {
-    return get_ref_oid(repo, "refs/stash", out);
+static int stash_oid(git_repository *repo, kstring_t *out) {
+    return git_ref_oid(repo, "refs/stash", out);
 }
 
 
 int task_stash_oid(git_repository *repo, kstring_t *out, void *arg) {
-    return get_stash_oid(repo, out);
+    return stash_oid(repo, out);
 }

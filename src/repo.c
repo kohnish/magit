@@ -18,7 +18,7 @@ kstring_t *g_dot_git_dir = NULL;
 /* Load commit-graph for the repository to enable fast history queries.
  * This is done once per repository and the commit-graph is automatically
  * used by revwalk operations. */
-int load_commit_graph(git_repository *repo) {
+int repo_load_commit_graph(git_repository *repo) {
     git_odb *odb = NULL;
     git_commit_graph *cgraph = NULL;
     int ret = 0;
@@ -72,7 +72,7 @@ int load_commit_graph(git_repository *repo) {
     /* Ownership of cgraph is transferred to libgit2 */
     return 0;
 }
-int git_handler_repo_init(const char *path) {
+int repo_init(const char *path) {
     git_buf gitdir = GIT_BUF_INIT;
     kstring_t *out = str_create(NULL, 0);
     int ret;
@@ -103,7 +103,7 @@ int git_handler_repo_init(const char *path) {
     return ret;
 }
 
-void git_handler_repo_deinit(void) {
+void repo_deinit(void) {
     GH_LOG_INFO("closing repository");
     git_repository_free(g_repo);
     if (g_dot_git_dir) {

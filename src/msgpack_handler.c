@@ -8,7 +8,7 @@
 #include <string.h>
 #include <uv.h>
 #include "msgpack_handler.h"
-#include "git_handler.h"
+#include "dispatch.h"
 
 #define MSGBUF_CLEANUP __attribute__((cleanup(msgpack_sbuffer_destroy)))
 #define MSG_UNPACKED_CLEANUP __attribute__((cleanup(msgpack_unpacked_destroy)))
@@ -274,7 +274,7 @@ int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
      * queue_op takes ownership of args and copies the op name;
      * pwd ownership transfers as usual. */
     if (op && op->l > 0) {
-        return git_handler_queue_op(loop, id, op->s, args, args_len,
+        return dispatch_queue_op(loop, id, op->s, args, args_len,
                                     xfer(pwd));
     }
 
@@ -286,7 +286,7 @@ int msgpack_handler_recv(uv_loop_t *loop, const char *data, size_t len) {
 
     switch ((enum CMD)cmd) {
     case CMD_GIT_STATUS:
-        git_handler_queue_git_status(loop, id, xfer(pwd));
+        dispatch_queue_status(loop, id, xfer(pwd));
         free(args);
         return 0;
     }

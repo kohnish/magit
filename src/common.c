@@ -12,7 +12,7 @@
 #include "log.h"
 #include "util.h"
 
-int get_upstream_branch(git_repository *repo, const char *branch_name, kstring_t *out) {
+int git_upstream_branch(git_repository *repo, const char *branch_name, kstring_t *out) {
     CLEANUP(cleanup_git_reference) git_reference *branch = NULL;
     CLEANUP(cleanup_git_reference) git_reference *upstream = NULL;
     const char *short_name = NULL;
@@ -39,7 +39,7 @@ int get_upstream_branch(git_repository *repo, const char *branch_name, kstring_t
 
 /* git rev-parse --short HEAD
  * Appends "<abbrev-oid>\n" on success. Returns < 0 on unborn HEAD. */
-int get_rev_parse_short_head(git_repository *repo, kstring_t *out) {
+int git_rev_parse_short_head(git_repository *repo, kstring_t *out) {
     CLEANUP(cleanup_git_object) git_object *obj = NULL;
     CLEANUP(cleanup_git_buf)    git_buf sid = GIT_BUF_INIT;
     int ret;
@@ -60,7 +60,7 @@ int get_rev_parse_short_head(git_repository *repo, kstring_t *out) {
 /* git symbolic-ref <refname>
  * Appends "<target-refname>\n" on success. Returns GIT_ENOTFOUND if the ref
  * doesn't exist or isn't symbolic (git exits 128 in both cases). */
-int get_symbolic_ref(git_repository *repo, const char *refname,
+int git_symbolic_ref(git_repository *repo, const char *refname,
                             kstring_t *out) {
     CLEANUP(cleanup_git_reference) git_reference *ref = NULL;
     const char *target;
@@ -83,8 +83,8 @@ int get_symbolic_ref(git_repository *repo, const char *refname,
 }
 
 /* git symbolic-ref refs/remotes/origin/HEAD */
-int get_origin_head(git_repository *repo, kstring_t *out) {
-    return get_symbolic_ref(repo, "refs/remotes/origin/HEAD", out);
+int git_origin_head(git_repository *repo, kstring_t *out) {
+    return git_symbolic_ref(repo, "refs/remotes/origin/HEAD", out);
 }
 typedef struct {
     uv_loop_t *loop;
@@ -277,7 +277,7 @@ int git_rev_head(git_repository *repo, char result_buf[GIT_OID_MAX_HEXSIZE + 1])
 
 /* git rev-parse --verify <full-refname>
  * Appends "<oid>\n" on success; returns GIT_ENOTFOUND if the ref doesn't exist. */
-int get_ref_oid(git_repository *repo, const char *refname, kstring_t *out) {
+int git_ref_oid(git_repository *repo, const char *refname, kstring_t *out) {
     git_oid oid;
     char hex[GIT_OID_MAX_HEXSIZE + 1];
     int ret;

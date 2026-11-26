@@ -13,18 +13,18 @@
  * Appends "<upstream-short-name>\n" on success.
  * Returns GIT_ENOTFOUND if the branch doesn't exist, has no upstream
  * configured, or its upstream ref is gone. */
-int get_upstream_branch(git_repository *repo, const char *branch_name,
+int git_upstream_branch(git_repository *repo, const char *branch_name,
                         kstring_t *out);
 
 /* git rev-parse --abbrev-ref HEAD (symbolic ref short name) */
-int get_rev_parse_short_head(git_repository *repo, kstring_t *out);
+int git_rev_parse_short_head(git_repository *repo, kstring_t *out);
 
 /* Resolve a symbolic ref to its target short name. */
-int get_symbolic_ref(git_repository *repo, const char *refname,
+int git_symbolic_ref(git_repository *repo, const char *refname,
                      kstring_t *out);
 
 /* git symbolic-ref refs/remotes/origin/HEAD */
-int get_origin_head(git_repository *repo, kstring_t *out);
+int git_origin_head(git_repository *repo, kstring_t *out);
 
 /* Run `git <args>` inside the repo and capture stdout into `out`.
  * Used for queries where libgit2 is pathologically slower than the CLI
@@ -32,7 +32,7 @@ int get_origin_head(git_repository *repo, kstring_t *out);
 int run_git_capture(git_repository *repo, kstring_t *out, char **argv);
 
 /* git rev-parse --verify <full-refname>: append "<oid>\n". */
-int get_ref_oid(git_repository *repo, const char *refname, kstring_t *out);
+int git_ref_oid(git_repository *repo, const char *refname, kstring_t *out);
 
 /* `git --version` string for the version field. */
 kstring_t *git_version_create(void);

@@ -12,7 +12,7 @@
 #include "ops.h"
 #include "util.h"
 
-static int get_staged(git_repository *repo, kstring_t *out) {
+static int diff_staged(git_repository *repo, kstring_t *out) {
     GIT_INDEX_CLEANUP git_index *index = NULL;
     GIT_REFERENCE_CLEANUP git_reference *head_ref = NULL;
     GIT_OBJECT_CLEANUP git_object *head_obj = NULL;
@@ -64,7 +64,7 @@ static int get_staged(git_repository *repo, kstring_t *out) {
 
 /* git diff --ita-visible-in-index --no-ext-diff --no-prefix --
  * (index -> worktree, no pathspec) */
-static int get_diff_patch(git_repository *repo, kstring_t *out) {
+static int diff_patch(git_repository *repo, kstring_t *out) {
     GIT_DIFF_CLEANUP git_diff *diff = NULL;
     git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
     git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
@@ -96,9 +96,9 @@ static int get_diff_patch(git_repository *repo, kstring_t *out) {
 }
 
 int task_diff_patch(git_repository *repo, kstring_t *out, void *arg) {
-    return get_diff_patch(repo, out);
+    return diff_patch(repo, out);
 }
 
 int task_staged(git_repository *repo, kstring_t *out, void *arg) {
-    return get_staged(repo, out);
+    return diff_staged(repo, out);
 }

@@ -112,7 +112,7 @@ static int append_branch_record(git_repository *repo, git_reference *ref,
 /* git for-each-ref '--format=%(HEAD)%00%(refname:short)%00%(refname)%00
  *   %(upstream:short)%00%(upstream)%00%(upstream:track)%00%00%00%00%(subject)'
  *   refs/heads */
-static int get_branch_list(git_repository *repo, kstring_t *out) {
+static int refs_branch_list(git_repository *repo, kstring_t *out) {
     GIT_BRANCH_ITERATOR_CLEANUP git_branch_iterator *iter = NULL;
     int ret;
 
@@ -136,13 +136,13 @@ static int get_branch_list(git_repository *repo, kstring_t *out) {
 }
 
 /* git rev-parse --verify refs/tags/master */
-static int get_tag_master_oid(git_repository *repo, kstring_t *out) {
-    return get_ref_oid(repo, "refs/tags/master", out);
+static int refs_tag_master_oid(git_repository *repo, kstring_t *out) {
+    return git_ref_oid(repo, "refs/tags/master", out);
 }
 
 /* git rev-parse --verify <spec>
  * Appends "<oid>\n" on success. Returns < 0 if the spec doesn't resolve. */
-static int get_rev_parse_verify(git_repository *repo, const char *spec,
+static int refs_rev_parse_verify(git_repository *repo, const char *spec,
                                 kstring_t *out) {
     git_object *obj = NULL;
     char hex[GIT_OID_MAX_HEXSIZE + 1];
@@ -185,7 +185,7 @@ static int tag_cb(const char *name, git_oid *oid, void *payload)
     return ret;
 }
 
-static int get_tag_desc_if_match(git_repository *repo, kstring_t *out) {
+static int refs_tag_desc_if_match(git_repository *repo, kstring_t *out) {
     git_object *head = NULL;
     find_tag_ctx ctx = {.repo = repo};
     int ret;
@@ -211,7 +211,7 @@ static int get_tag_desc_if_match(git_repository *repo, kstring_t *out) {
     return 0;
 }
 
-static int get_tag_desc(git_repository *repo, kstring_t *out) {
+static int refs_tag_desc(git_repository *repo, kstring_t *out) {
     /* `git describe --long --tags HEAD` via the git CLI: libgit2's
      * git_describe_commit is ~100x slower on huge repos without a
      * commit-graph (26s vs 0.3s on linux.git), and reimplementing
@@ -231,7 +231,7 @@ static int get_tag_desc(git_repository *repo, kstring_t *out) {
     return 0;
 }
 
-static int get_branch_upstream_name(git_repository *repo, const char *branch_name, kstring_t *out) {
+static int refs_branch_upstream_name(git_repository *repo, const char *branch_name, kstring_t *out) {
     git_reference *branch = NULL;
     git_reference *upstream = NULL;
     const char *name = NULL;
@@ -253,7 +253,7 @@ static int get_branch_upstream_name(git_repository *repo, const char *branch_nam
     git_reference_free(upstream);
     return ret;
 }
-static int git_symbolic_ref_short_head(git_repository *repo, kstring_t *out) {
+static int refs_symbolic_ref_short_head(git_repository *repo, kstring_t *out) {
     git_reference *head_ref = NULL;
     git_reference *resolved_ref = NULL;
     const char *target = NULL;
@@ -305,50 +305,50 @@ int task_rev_head(git_repository *repo, kstring_t *out, void *arg) {
 }
 
 int task_symbolic_ref_short_head(git_repository *repo, kstring_t *out, void *arg) {
-    return git_symbolic_ref_short_head(repo, out);
+    return refs_symbolic_ref_short_head(repo, out);
 }
 
 int task_branch_upstream_name(git_repository *repo, kstring_t *out, void *arg) {
     char *branch_name = (char *)arg;
-    return get_branch_upstream_name(repo, branch_name, out);
+    return refs_branch_upstream_name(repo, branch_name, out);
 }
 
 int task_branch_list(git_repository *repo, kstring_t *out, void *arg) {
-    return get_branch_list(repo, out);
+    return refs_branch_list(repo, out);
 }
 
 int task_rev_parse_verify(git_repository *repo, kstring_t *out, void *arg) {
-    return get_rev_parse_verify(repo, "HEAD~30", out);
+    return refs_rev_parse_verify(repo, "HEAD~30", out);
 }
 
 int task_rev_parse_short_head(git_repository *repo, kstring_t *out, void *arg) {
-    return get_rev_parse_short_head(repo, out);
+    return git_rev_parse_short_head(repo, out);
 }
 
 int task_tag_master(git_repository *repo, kstring_t *out, void *arg) {
-    return get_tag_master_oid(repo, out);
+    return refs_tag_master_oid(repo, out);
 }
 
 int task_tag_origin_master(git_repository *repo, kstring_t *out, void *arg) {
-    return get_ref_oid(repo, "refs/tags/origin/master", out);
+    return git_ref_oid(repo, "refs/tags/origin/master", out);
 }
 
 int task_tag_origin_head(git_repository *repo, kstring_t *out, void *arg) {
-    return get_ref_oid(repo, "refs/tags/origin/HEAD", out);
+    return git_ref_oid(repo, "refs/tags/origin/HEAD", out);
 }
 
 int task_origin_head(git_repository *repo, kstring_t *out, void *arg) {
-    return get_origin_head(repo, out);
+    return git_origin_head(repo, out);
 }
 
 int task_upstream_branch_master(git_repository *repo, kstring_t *out, void *arg) {
-    return get_upstream_branch(repo, "master", out);
+    return git_upstream_branch(repo, "master", out);
 }
 
 int task_tag_desc(git_repository *repo, kstring_t *out, void *arg) {
-    return get_tag_desc(repo, out);
+    return refs_tag_desc(repo, out);
 }
 
 int task_tag_desc_if_match(git_repository *repo, kstring_t *out, void *arg) {
-    return get_tag_desc_if_match(repo, out);
+    return refs_tag_desc_if_match(repo, out);
 }

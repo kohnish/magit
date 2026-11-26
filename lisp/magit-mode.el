@@ -656,15 +656,6 @@ The buffer's major-mode should derive from `magit-section-mode'."
                            `(list ',var ,form))
                          bindings))))
 
-(defmacro magit-setup-buffer-new (git-info mode &optional locked &rest bindings)
-  (declare (indent 2))
-  `(magit-setup-buffer-internal
-    ,mode ,locked
-    ,(cons 'list (mapcar (pcase-lambda (`(,var ,form))
-                           `(list ',var ,form))
-                         bindings))
-    nil nil ,git-info))
-
 (defvar-local magit-buffer-git-info nil
   "Lazy git-info alist for buffers populated by the magit server.
 Each cell is either a resolved value or an (OP . ARGS) spec that

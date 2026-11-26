@@ -9,7 +9,7 @@
 #include <uv.h>
 #include "msgpack_handler.h"
 #include <git2/sys/errors.h>
-#include "git_handler.h"
+#include "dispatch.h"
 
 #define MAX_MESSAGE_SIZE (64 * 1024)
 #define LENGTH_SIZE 4
@@ -121,7 +121,7 @@ int main(int argc, char* argv[]) {
     git_libgit2_init();
 
     if (argc > 1) {
-        if (git_handler_repo_init(argv[1]) != 0) {
+        if (repo_init(argv[1]) != 0) {
             fprintf(stderr, "repo init fail");
             return -1;
         }
@@ -138,7 +138,7 @@ int main(int argc, char* argv[]) {
     uv_run(&loop, UV_RUN_DEFAULT);
 
     if (argc > 1) {
-        git_handler_repo_deinit();
+        repo_deinit();
     }
     git_libgit2_shutdown();
 

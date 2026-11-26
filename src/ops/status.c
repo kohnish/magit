@@ -12,7 +12,7 @@
 #include "ops.h"
 #include "util.h"
 
-static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
+static int status_porcelain_z(git_repository *repo, kstring_t *out) {
     GIT_STATUS_CLEANUP git_status_list *status = NULL;
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
     GIT_INDEX_CLEANUP git_index *index = NULL;
@@ -135,7 +135,7 @@ static int get_status_porcelain_z(git_repository *repo, kstring_t *out) {
 }
 
 
-static int get_config_status_show_untracked_files(git_repository *repo, kstring_t *out) {
+static int status_config_show_untracked(git_repository *repo, kstring_t *out) {
     git_config *config = NULL;
     git_buf value = GIT_BUF_INIT;
     int error;
@@ -161,7 +161,7 @@ static int get_config_status_show_untracked_files(git_repository *repo, kstring_
     return 0;
 }
 
-static int list_worktrees_porcelain(git_repository *repo, kstring_t *out) {
+static int status_worktrees_porcelain(git_repository *repo, kstring_t *out) {
     git_reference *head_ref = NULL;
     git_strarray wt_names = {0};
     int is_bare = git_repository_is_bare(repo);
@@ -287,13 +287,13 @@ static int list_worktrees_porcelain(git_repository *repo, kstring_t *out) {
 }
 
 int task_worktrees_porcelain(git_repository *repo, kstring_t *out, void *arg) {
-    return list_worktrees_porcelain(repo, out);
+    return status_worktrees_porcelain(repo, out);
 }
 
 int task_config_show_untracked(git_repository *repo, kstring_t *out, void *arg) {
-    return get_config_status_show_untracked_files(repo, out);
+    return status_config_show_untracked(repo, out);
 }
 
 int task_status_porcelain_z(git_repository *repo, kstring_t *out, void *arg) {
-    return get_status_porcelain_z(repo, out);
+    return status_porcelain_z(repo, out);
 }

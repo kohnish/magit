@@ -287,7 +287,7 @@ static void log_deco_list_cleanup(log_deco_list_t *l) {
 }
 #define LOG_DECO_LIST_CLEANUP CLEANUP(log_deco_list_cleanup)
 
-static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
+static int log_commits(git_repository *repo, size_t limit, kstring_t *out) {
     GIT_REVWALK_CLEANUP git_revwalk *walker = NULL;
     LOG_DECO_LIST_CLEANUP log_deco_list_t decos = {NULL, 0};
     git_oid oid;
@@ -375,7 +375,7 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
         count++;
     }
 
-    GH_LOG(GH_LOG_LEVEL_INFO, "get_log: emitted %zu, walked %zu",
+    GH_LOG(GH_LOG_LEVEL_INFO, "log_commits: emitted %zu, walked %zu",
            count, walked);
 
     /* GIT_ITEROVER is expected when we've walked all commits; ret==0
@@ -388,7 +388,7 @@ static int get_log(git_repository *repo, size_t limit, kstring_t *out) {
     return ret;
 }
 
-static int git_head_subject(git_repository *repo, kstring_t *out, const char *target) {
+static int log_head_subject(git_repository *repo, kstring_t *out, const char *target) {
     git_reference *head = NULL;
     git_object *obj = NULL;
     git_commit *commit = NULL;
@@ -418,7 +418,7 @@ static int git_head_subject(git_repository *repo, kstring_t *out, const char *ta
 }
 
 int task_head_subject(git_repository *repo, kstring_t *out, void *arg) {
-    return git_head_subject(repo, out, "HEAD");
+    return log_head_subject(repo, out, "HEAD");
 }
 
 /* "%h %s" of HEAD, like `git log -1 --format="%h %s"'. */
@@ -436,14 +436,14 @@ int task_head_log_line(git_repository *repo, kstring_t *out, void *arg) {
     kputs(sid.ptr, out);
     kputc(' ', out);
     git_buf_dispose(&sid);
-    return git_head_subject(repo, out, "HEAD");
+    return log_head_subject(repo, out, "HEAD");
 }
 
 int task_log(git_repository *repo, kstring_t *out, void *arg) {
-    return get_log(repo, 30, out);
+    return log_commits(repo, 30, out);
 }
 
 int task_upstream_subj(git_repository *repo, kstring_t *out, void *arg) {
     char *target = (char *)arg;
-    return git_head_subject(repo, out, target);
+    return log_head_subject(repo, out, target);
 }

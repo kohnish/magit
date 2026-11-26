@@ -72,7 +72,7 @@ typedef struct {
     kstring_t *upstream_branch_master;
     int result;
 } git_root_req_T;
-static void git_root_request_cleanup(git_root_req_T **req) {
+static void bundle_req_cleanup(git_root_req_T **req) {
     if (req && *req) {
         if ((*req)->pwd) {
             free((*req)->pwd->s);
@@ -170,7 +170,7 @@ static void git_root_request_cleanup(git_root_req_T **req) {
     }
 };
 
-#define GIT_ROOT_REQUEST_CLEANUP __attribute__((cleanup(git_root_request_cleanup)))
+#define GIT_ROOT_REQUEST_CLEANUP __attribute__((cleanup(bundle_req_cleanup)))
 
 /* ---- cmd=1 bundle: staged uv_work fan-out (no pthreads) ----
  *
@@ -225,7 +225,7 @@ static void bundle_task_after(uv_work_t *req, int status) {
     if (--data->pending == 0) {
         if (data->queue_failed) {
             msgpack_handler_send_error(data->id, "failed to queue request");
-            git_root_request_cleanup(&data);
+            bundle_req_cleanup(&data);
             return;
         }
         bundle_phase2_queue(data);
@@ -242,7 +242,7 @@ static void bundle_phase2_queue(git_root_req_T *data) {
         GH_LOG_ERROR("request %" PRIu64 ": phase-2 uv_queue_work failed: %s (%d)",
                      data->id, uv_strerror(ret), ret);
         msgpack_handler_send_error(data->id, "failed to queue request");
-        git_root_request_cleanup(&data);
+        bundle_req_cleanup(&data);
     }
 }
 
@@ -263,7 +263,7 @@ static void bundle_phase2_worker(uv_work_t *req) {
     }
 
     /* Load commit-graph for fast history queries */
-    load_commit_graph(repo);
+    repo_load_commit_graph(repo);
 
 #define BUNDLE_STEP(name, task_fn, out, arg, opt) \
     ({ \
@@ -426,7 +426,7 @@ static void after_git_root(uv_work_t *req, int status) {
     msgpack_handler_send(&res);
 }
 
-int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) {
+int dispatch_queue_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) {
     /* calloc: the workers may return early, and cleanup must only ever see
      * NULL or valid pointers in the fields it did not get to. */
     GIT_ROOT_REQUEST_CLEANUP git_root_req_T *data = calloc(1, sizeof(*data));
@@ -442,7 +442,7 @@ int git_handler_queue_git_status(uv_loop_t *loop, u_int64_t id, kstring_t *pwd) 
     data->req.data = data;
     if (!g_repo) {
         GH_LOG_ERROR("request %" PRIu64 ": no repository is open "
-                     "(git_handler_repo_init not called or failed)", (uint64_t)id);
+                     "(repo_init not called or failed)", (uint64_t)id);
         msgpack_handler_send_error(id, "no repository open");
         return -1;
     }
@@ -743,7 +743,7 @@ static int op_branch_upstream(git_repository *repo, msgpack_object *args,
     if (!branch)
         return -1;
     STR_CLEANUP kstring_t *out = str_create(NULL, 0);
-    int rc = get_upstream_branch(repo, branch, out);
+    int rc = git_upstream_branch(repo, branch, out);
     free(branch);
     if (rc == GIT_ENOTFOUND) {
         git_error_clear();
@@ -878,7 +878,7 @@ static void after_op(uv_work_t *req, int status) {
     msgpack_handler_send_op_result(d->id, 1, d->data.data, d->data.size);
 }
 
-int git_handler_queue_op(uv_loop_t *loop, uint64_t id, const char *op,
+int dispatch_queue_op(uv_loop_t *loop, uint64_t id, const char *op,
                          unsigned char *args, size_t args_len,
                          kstring_t *pwd) {
     OP_REQ_CLEANUP op_req_T *d = calloc(1, sizeof(*d));
