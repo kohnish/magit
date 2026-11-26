@@ -642,8 +642,8 @@ line is inserted at all."
 
 (defun magit-refs--format-local-branches ()
   (let ((lines (seq-keep #'magit-refs--format-local-branch
-                         (if git-info-for-hooks
-                             (split-string (magit-info-get magit-info-branches-enum git-info-for-hooks) "\n" t)
+                         (if magit-buffer-git-info
+                             (split-string (magit-info-get magit-info-branches-enum magit-buffer-git-info) "\n" t)
                          (magit-git-lines
                           "for-each-ref"
                           (concat "--format=\
@@ -654,7 +654,7 @@ line is inserted at all."
                                     "%00%00%00%(subject)"))
                           "refs/heads"
                           magit-buffer-arguments)))))
-    (unless (magit-get-current-branch-v2 git-info-for-hooks)
+    (unless (magit-get-current-branch magit-buffer-git-info)
       (push (magit-refs--format-local-branch
              (concat "*\0\0\0\0\0\0\0\0" (magit-rev-format "%s")))
             lines))

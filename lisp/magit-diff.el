@@ -839,7 +839,7 @@ and `:slant'."
       (magit--transient-args-and-files)
     (magit-diff--get-value (or mode 'magit-diff-mode))))
 
-(defun magit-diff--get-value (mode &optional use-buffer-args)
+(defun magit-diff--get-value (mode &optional use-buffer-args git-info)
   (unless use-buffer-args
     (setq use-buffer-args magit-direct-use-buffer-arguments))
   (let (args files)
@@ -851,34 +851,9 @@ and `:slant'."
      ((when-let (((memq use-buffer-args '(always selected)))
                  (buffer (magit-get-mode-buffer
                           mode nil
-                          (eq use-buffer-args 'selected))))
-        (setq args  (buffer-local-value 'magit-buffer-diff-args buffer))
-        (setq files (buffer-local-value 'magit-buffer-diff-files buffer))
-        t))
-     ((plist-member (symbol-plist mode) 'magit-diff-current-arguments)
-      (setq args (get mode 'magit-diff-current-arguments)))
-     ((when-let ((elt (assq (intern (format "magit-diff:%s" mode))
-                            transient-values)))
-        (setq args (cdr elt))
-        t))
-     (t
-      (setq args (get mode 'magit-diff-default-arguments))))
-    (list args files)))
-
-(defun magit-diff--get-value-new (git-info mode &optional use-buffer-args)
-  (unless use-buffer-args
-    (setq use-buffer-args magit-direct-use-buffer-arguments))
-  (let (args files)
-    (cond
-     ((and (memq use-buffer-args '(always selected current))
-           (eq major-mode mode))
-      (setq args  magit-buffer-diff-args)
-      (setq files magit-buffer-diff-files))
-     ((when-let (((memq use-buffer-args '(always selected)))
-                 (buffer (magit-get-mode-buffer-new
-                          (magit-info-get magit-info-root-enum git-info)
-                          mode nil
-                          (eq use-buffer-args 'selected))))
+                          (eq use-buffer-args 'selected)
+                          (and git-info
+                               (magit-info-get magit-info-root-enum git-info)))))
         (setq args  (buffer-local-value 'magit-buffer-diff-args buffer))
         (setq files (buffer-local-value 'magit-buffer-diff-files buffer))
         t))
@@ -3138,7 +3113,7 @@ Untracked (??) entries don't count: `git diff' doesn't show them."
   "Insert section showing unstaged changes."
   (magit-insert-section (unstaged)
     (magit-insert-heading t "Unstaged changes")
-    (if-let* ((git-info git-info-for-hooks))
+    (if-let* ((git-info magit-buffer-git-info))
         (cond
          ;; Unmerged entries need git's combined `diff --cc' output.
          ((magit--git-info-unmerged-p git-info)
@@ -3186,19 +3161,16 @@ Untracked (??) entries don't count: `git diff' doesn't show them."
       (magit-wash-sequence (apply-partially #'magit-diff-wash-diff '("diff" "--cached" "--no-ext-diff" "--no-prefix" "--")))
       (insert ?\n))))
 
-(defun magit-bare-repo-p-new (git-info)
-  (if git-info
-      (eq (magit-info-get magit-info-is-bare-enum git-info-for-hooks) 1)
-    (magit-bare-repo-p)))
-
 ;;
 (defun magit-insert-staged-changes ()
   "Insert section showing staged changes."
   ;; Avoid listing all files as deleted when visiting a bare repo.
-  (unless (magit-bare-repo-p-new git-info-for-hooks)
+  (unless (if magit-buffer-git-info
+              (eq (magit-info-get magit-info-is-bare-enum magit-buffer-git-info) 1)
+            (magit-bare-repo-p))
     (magit-insert-section (staged)
       (magit-insert-heading t "Staged changes")
-      (if-let* ((git-info git-info-for-hooks))
+      (if-let* ((git-info magit-buffer-git-info))
           (cond
            ;; Unmerged entries need git's combined `diff --cc' output.
            ((magit--git-info-unmerged-p git-info)
@@ -3553,7 +3525,8 @@ are highlighted."
                              (default-value
                               'magit-diff-highlight-indentation))))))))
       (when (and magit-diff-highlight-trailing
-                 (looking-at (concat prefix ".*?\\([ \t]+\\)?$")))
+                 (looking-at (concat prefix ".*?\\([ \t]+\\)
+?$")))
         (let ((ov (make-overlay (match-beginning 1) (match-end 1) nil t)))
           (overlay-put ov 'font-lock-face 'magit-diff-whitespace-warning)
           (overlay-put ov 'priority 2)

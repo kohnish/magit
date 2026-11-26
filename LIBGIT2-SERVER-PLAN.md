@@ -202,26 +202,43 @@ differs. `magit-status-setup-buffer-cb` remains the server entry
 point, but everything below it converges back onto the canonical
 functions.
 
-- [ ] Collapse `*-v2` / `*-new` leaf pairs into the canonical name
-      with an optional `git-info` parameter: non-nil → read the
-      pre-fetched server field; nil → run the git CLI command as
-      before. The `-v2` bodies are ~90% of the way there.
-- [ ] Remove `git-info-for-hooks` dynamic binding: thread `git-info`
-      explicitly through the section inserters that need it. This
-      requires signature changes up the call chain — do it in one
-      mechanical pass, not piecemeal.
-- [ ] Purge `git-info-for-hooks` checks from canonical CLI functions
-      (`magit-git.el`, `magit-diff.el`, `magit-log.el`) — after
-      explicit threading they should be unreachable on the CLI path.
-- [ ] Keep per-section fallback where genuinely needed: unmerged diffs
-      (`magit--git-info-unmerged-p` → `magit--insert-diff`), missing
-      server binary, bare/unborn repos. Fallback is per-*section*, not
-      per-function-tree.
-- [ ] Decide the default: make `magit-status` itself try the server
-      (fall back to `magit-status-setup-buffer` CLI on nil/error),
-      retiring `magit-status-new` as a separate command — or keep
-      `-new` as an explicit escape hatch. Pick one; document in the
-      docstring.
+**Status: done.** What landed:
+
+- All `*-v2`/`*-new` duals collapsed into canonical functions with an
+  optional trailing `git-info` arg: `magit-get-current-branch`,
+  `magit-get-upstream-branch`, `magit-get-current-tag`,
+  `magit-diff--get-value`, `magit-log--get-value`,
+  `magit-get-mode-buffer` (gained `topdir`),
+  `magit-setup-buffer-internal` (gained `git-info`),
+  `magit-status-refresh-buffer` (skips `update-index --refresh` when
+  `magit-buffer-git-info` is set). `magit-bare-repo-p-new` inlined at
+  its single call site; `magit-generate-new-buffer` renamed
+  `magit-generate-buffer`; `magit-refresh-buffer-new` and
+  `magit-setup-buffer-internal-new` deleted.
+- `git-info-for-hooks` → `magit-buffer-git-info`, now `defvar-local`
+  **and** `permanent-local` (required: major-mode activation runs
+  `kill-all-local-variables`). Deviation from plan: instead of
+  threading `git-info` through ~20 hook call sites (hooks can't take
+  arguments), it is a buffer-local var — same idiom as
+  `magit-buffer-diff-args`. The "smuggling" is gone; reads are
+  explicitly buffer-scoped and nil outside server buffers, which
+  also satisfies the "purge canonical CLI functions" item by
+  construction.
+- Server git-info machinery (wire-key enums, `magit-info-get`, lazy
+  spec resolution, `magit-git-info-new`, prefetch) moved from
+  `magit-status.el` to `magit-client.el` where it belongs.
+- Default decided: `magit-status` → `magit-status-setup-buffer` tries
+  `magit-status--try-server` first (returns buffer-or-nil), falls
+  back to `magit-status--setup-buffer-cli`. `magit-status-new` is now
+  a `defalias` of `magit-status`. Server path is skipped for
+  remote (`file-remote-p`) directories.
+- Per-section fallbacks kept: unmerged diffs, bare/unborn, missing
+  binary (try-server's `condition-case` → nil → CLI).
+
+Remaining `-new` names (cosmetic, for the naming pass):
+`magit-setup-buffer-new` macro (only caller is the server path),
+`magit-version-new`/`magit-startup-asserts-new` (deliberate fork
+stubs that skip git calls at startup — keep or inline, low value).
 
 ### Naming (after consolidation)
 
@@ -256,9 +273,10 @@ C side (`src/`):
 
 Elisp side (`lisp/`) — after consolidation, what remains is naming:
 
-- [ ] `magit-status-setup-buffer-cb` / `magit-setup-buffer-internal-new`:
-      once `magit-status` dispatches to the server internally, rename to
-      canonical names (the `-cb`/`-new` suffixes should not survive).
+- [ ] `magit-setup-buffer-new` macro: the only surviving `-new`
+      suffix after consolidation — rename once the naming scheme is
+      picked (e.g. fold into `magit-setup-buffer` via a git-info
+      keyword, or `magit--setup-buffer-server`).
 - [ ] `magit--git-wash-*` (logs/diff-lines/staged): these are server-side
       washers parallel to `magit--git-wash`; pick one naming scheme
       (`magit--server-wash-*`?) once consolidation settles which are
@@ -285,9 +303,11 @@ renames only — no opportunistic refactors in the same commit.
 
 ## Phase 6 — elisp-side perf
 
-- [ ] `magit-server-filter`: stop `(concat buffer chunk)` per chunk
+- [x] `magit-server-filter`: stop `(concat buffer chunk)` per chunk
       (quadratic). Accumulate chunks in a list / unibyte buffer, parse when a
-      full frame is present.
+      full frame is present. Done: pending bytes stored as
+      `(chunks . total-len)` in `magit-server-buffers`, joined once per
+      filter call.
 - [ ] Request timeout + sentinel cleanup for `pending-callbacks`.
 - [ ] Server lifecycle: one process per repo root is fine; ensure restart on
       crash mid-request doesn't lose pending callbacks silently.

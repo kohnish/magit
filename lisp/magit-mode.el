@@ -658,15 +658,23 @@ The buffer's major-mode should derive from `magit-section-mode'."
 
 (defmacro magit-setup-buffer-new (git-info mode &optional locked &rest bindings)
   (declare (indent 2))
-  `(magit-setup-buffer-internal-new
-    ,git-info ,mode ,locked
+  `(magit-setup-buffer-internal
+    ,mode ,locked
     ,(cons 'list (mapcar (pcase-lambda (`(,var ,form))
                            `(list ',var ,form))
-                         bindings))))
+                         bindings))
+    nil nil ,git-info))
+
+(defvar-local magit-buffer-git-info nil
+  "Lazy git-info alist for buffers populated by the magit server.
+Each cell is either a resolved value or an (OP . ARGS) spec that
+`magit-info-get' resolves on first access.")
+(put 'magit-buffer-git-info 'permanent-local t)
 
 (defun magit-setup-buffer-internal ( mode locked bindings
-                                     &optional buffer-or-name directory)
-  (let* ((value   (and locked
+                                     &optional buffer-or-name directory git-info)
+  (let* ((topdir (and git-info (magit-info-get magit-info-root-enum git-info)))
+         (value   (and locked
                        (with-temp-buffer
                          (pcase-dolist (`(,var ,val) bindings)
                            (set (make-local-variable var) val))
@@ -674,13 +682,17 @@ The buffer's major-mode should derive from `magit-section-mode'."
                            (magit-buffer-value)))))
          (buffer  (if buffer-or-name
                       (get-buffer-create buffer-or-name)
-                    (magit-get-mode-buffer mode value)))
+                    (magit-get-mode-buffer mode value nil topdir)))
          (section (and buffer (magit-current-section)))
          (created (not buffer)))
     (unless buffer
-      (setq buffer (magit-generate-new-buffer mode value)))
+      (setq buffer (magit-generate-buffer mode value (or directory topdir))))
     (with-current-buffer buffer
       (setq magit-previous-section section)
+      ;; Keep git-info buffer-local so refresh hooks keep using the
+      ;; server path after setup returns.
+      (when git-info
+        (setq-local magit-buffer-git-info git-info))
       (when directory
         (setq default-directory directory))
       (funcall mode)
@@ -695,47 +707,6 @@ The buffer's major-mode should derive from `magit-section-mode'."
       (magit-refresh-buffer)
       (when created
         (run-hooks 'magit-post-create-buffer-hook)))
-    buffer))
-
-(defvar git-info-for-hooks nil)
-
-(defun magit-setup-buffer-internal-new ( git-info mode locked bindings
-                                         &optional buffer-or-name directory)
-  (setq git-info-for-hooks git-info)
-  (let* ((value   (and locked
-                       (with-temp-buffer
-                         (pcase-dolist (`(,var ,val) bindings)
-                           (set (make-local-variable var) val))
-                         (let ((major-mode mode))
-                           (magit-buffer-value)))))
-         (buffer  (if buffer-or-name
-                      (get-buffer-create buffer-or-name)
-                    (magit-get-mode-buffer-new (magit-info-get magit-info-root-enum git-info) mode value)))
-         (section (and buffer (magit-current-section)))
-         (created (not buffer)))
-    (unless buffer
-      (setq buffer (magit-generate-new-buffer mode value (magit-info-get magit-info-root-enum git-info))))
-    (with-current-buffer buffer
-      (setq magit-previous-section section)
-      ;; Keep git-info buffer-local so refresh hooks keep using the
-      ;; server path after setup returns (the global
-      ;; `git-info-for-hooks' is reset to nil below).
-      (setq-local git-info-for-hooks git-info)
-      (when directory
-        (setq default-directory directory))
-      (funcall mode)
-      (magit-xref-setup #'magit-setup-buffer-internal bindings)
-      (pcase-dolist (`(,var ,val) bindings)
-        (set (make-local-variable var) val))
-      (when created
-        (run-hooks 'magit-create-buffer-hook)))
-    (magit-display-buffer buffer)
-    (with-current-buffer buffer
-      (run-hooks 'magit-setup-buffer-hook)
-      (magit-refresh-buffer-new)
-      (when created
-        (run-hooks 'magit-post-create-buffer-hook)))
-    (setq git-info-for-hooks nil)
     buffer))
 
 ;;; Display Buffer
@@ -914,7 +885,7 @@ into thinking a buffer belongs to a repo that it doesn't.")
 (defvar-local magit-buffer-locked-p nil)
 (put 'magit-buffer-locked-p 'permanent-local t)
 
-(defun magit-get-mode-buffer (mode &optional value frame)
+(defun magit-get-mode-buffer (mode &optional value frame topdir)
   "Return buffer belonging to the current repository whose major-mode is MODE.
 
 If no such buffer exists then return nil.  Multiple buffers with
@@ -930,8 +901,10 @@ If `all', then consider all buffers on all frames.
 If `visible', then only consider buffers on all visible frames.
 If `selected' or t, then only consider buffers on the selected
   frame.
-If a frame, then only consider buffers on that frame."
-  (let ((topdir (magit--toplevel-safe)))
+If a frame, then only consider buffers on that frame.
+TOPDIR defaults to `magit--toplevel-safe'; pass it explicitly when
+the repository root is already known (e.g. from `magit-buffer-git-info')."
+  (let ((topdir (or topdir (magit--toplevel-safe))))
     (cl-flet* ((b (buffer)
                  (with-current-buffer buffer
                    (and (eq major-mode mode)
@@ -952,44 +925,7 @@ If a frame, then only consider buffers on that frame."
         ((or 'selected 't)      (seq-some #'w (window-list (selected-frame))))
         ((guard (framep frame)) (seq-some #'w (window-list frame)))))))
 
-(defun magit-get-mode-buffer-new (topdir mode &optional value frame)
-  "Return buffer belonging to the current repository whose major-mode is MODE.
-
-If no such buffer exists then return nil.  Multiple buffers with
-the same major-mode may exist for a repository but only one can
-exist that hasn't been locked to its value.  Return that buffer
-\(or nil if there is no such buffer) unless VALUE is non-nil, in
-which case return the buffer that has been locked to that value.
-
-If FRAME is nil or omitted, then consider all buffers.  Otherwise
-  only consider buffers that are displayed in some live window
-  on some frame.
-If `all', then consider all buffers on all frames.
-If `visible', then only consider buffers on all visible frames.
-If `selected' or t, then only consider buffers on the selected
-  frame.
-If a frame, then only consider buffers on that frame."
-  (cl-flet* ((b (buffer)
-               (with-current-buffer buffer
-                 (and (eq major-mode mode)
-                      (equal magit--default-directory topdir)
-                      (if value
-                          (and magit-buffer-locked-p
-                               (equal (magit-buffer-value) value))
-                        (not magit-buffer-locked-p))
-                      buffer)))
-             (w (window)
-               (b (window-buffer window)))
-             (f (frame)
-               (seq-some #'w (window-list frame 'no-minibuf))))
-    (pcase-exhaustive frame
-      ('nil                   (seq-some #'b (buffer-list)))
-      ('all                   (seq-some #'f (frame-list)))
-      ('visible               (seq-some #'f (visible-frame-list)))
-      ((or 'selected 't)      (seq-some #'w (window-list (selected-frame))))
-      ((guard (framep frame)) (seq-some #'w (window-list frame))))))
-
-(defun magit-generate-new-buffer (mode &optional value directory)
+(defun magit-generate-buffer (mode &optional value directory)
   (let* ((default-directory (or directory (magit--toplevel-safe)))
          (name (funcall magit-generate-buffer-name-function mode value))
          (buffer (generate-new-buffer name)))
@@ -1209,54 +1145,6 @@ Run hooks `magit-pre-refresh-hook' and `magit-post-refresh-hook'."
         (message "Refreshing buffer `%s'...done (%.3fs)" (buffer-name)
                  (float-time (time-since magit-refresh-start-time)))))))
 
-(defun magit-refresh-buffer-new (&rest _ignore)
-  (interactive)
-  (setq magit-refresh-start-time (current-time))
-  (let ((refresh (intern (format "%s-refresh-buffer-new"
-                                 (substring (symbol-name major-mode) 0 -5))))
-        (magit--refresh-cache (or magit--refresh-cache (list (cons 0 0)))))
-    (when (functionp refresh)
-      (when magit-refresh-verbose
-        (message "Refreshing buffer `%s'..." (buffer-name)))
-      (let* ((buffer (current-buffer))
-             (windows (mapcan
-                       (lambda (window)
-                         (with-selected-window window
-                           (with-current-buffer buffer
-                             (and-let* ((section (magit-section-at)))
-                               `(( ,window
-                                   ,section
-                                   ,@(magit-section-get-relative-position
-                                      section)))))))
-                       ;; If it qualifies, then the selected window
-                       ;; comes first, but we want to handle it last
-                       ;; so that its `magit-section-movement-hook'
-                       ;; run can override the effects of other runs.
-                       (or (nreverse (get-buffer-window-list buffer nil t))
-                           (list (selected-window))))))
-        (deactivate-mark)
-        (setq magit-section-pre-command-section nil)
-        (setq magit-section-highlight-overlays nil)
-        (setq magit-section-highlighted-sections nil)
-        (setq magit-section-unhighlight-sections nil)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (save-excursion
-            (funcall refresh)))
-        (pcase-dolist (`(,window . ,args) windows)
-          (if (eq buffer (window-buffer window))
-              (with-selected-window window
-                (apply #'magit-section-goto-successor args))
-            (with-current-buffer buffer
-              (let ((magit-section-movement-hook nil))
-                (apply #'magit-section-goto-successor args)))))
-        (run-hooks 'magit-refresh-buffer-hook)
-        (magit-section-update-highlight)
-        (set-buffer-modified-p nil))
-      (when magit-refresh-verbose
-        (message "Refreshing buffer `%s'...done (%.3fs)" (buffer-name)
-                 (float-time (time-since magit-refresh-start-time)))))))
-
 (defun magit-profile-refresh-buffer ()
   "Profile refreshing the current Magit buffer."
   (interactive)
@@ -1355,7 +1243,7 @@ is saved without asking, the user is asked about each modified
 buffer which visits a file in the current repository.  Optional
 argument (the prefix) non-nil means save all with no questions."
   (interactive "P")
-  (when-let* ((topdir (magit-top-level git-info-for-hooks)))
+  (when-let* ((topdir (magit-top-level magit-buffer-git-info)))
     (let ((remote (file-remote-p default-directory))
           (save-some-buffers-action-alist
            `((?Y (lambda (buffer)
@@ -1396,7 +1284,7 @@ argument (the prefix) non-nil means save all with no questions."
                 ;;
                 ;; Check whether the file is inside the repository.
                 ;; WIP: probably wrong
-                (if git-info-for-hooks
+                (if magit-buffer-git-info
                     (file-in-directory-p default-directory topdir)
                   (equal (or (cdr (assoc default-directory topdirs))
                              (let ((top (magit-rev-parse-safe "--show-toplevel")))

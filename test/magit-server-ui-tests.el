@@ -9,7 +9,7 @@
 ;; These tests render `magit-status-mode' buffers for repositories in
 ;; various states twice: once through the classic git-CLI path
 ;; (`magit-status-setup-buffer') and once through the libgit2
-;; magit-server path (`magit-status-setup-buffer-cb').  The resulting
+;; magit-server path (`magit-status--setup-buffer-server').  The resulting
 ;; buffer contents must be identical.
 
 ;;; Code:
@@ -36,8 +36,8 @@ are killed afterwards."
   (let ((default-directory dir)
         (magit-display-buffer-noselect t))
     (let ((buf (if use-server
-                   (magit-status-setup-buffer-new dir)
-                 (magit-status-setup-buffer dir))))
+                   (magit-status--try-server dir)
+                 (magit-status--setup-buffer-cli dir))))
       (unwind-protect
           (with-current-buffer buf
             (buffer-string))

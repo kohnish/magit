@@ -522,7 +522,7 @@ instead of \"Stashes:\"."
   (let* (
          (ref "refs/stash")
          (heading "Stashes:")
-         (verified (magit-rev-stash git-info-for-hooks))
+         (verified (magit-rev-stash magit-buffer-git-info))
         (autostash (magit-rebase--get-state-lines "autostash")))
     (when (or autostash verified)
       (magit-insert-section (stashes ref)

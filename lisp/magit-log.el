@@ -398,7 +398,7 @@ commits before and half after."
       (magit--transient-args-and-files)
     (magit-log--get-value (or mode 'magit-log-mode))))
 
-(defun magit-log--get-value (mode &optional use-buffer-args)
+(defun magit-log--get-value (mode &optional use-buffer-args git-info)
   (unless use-buffer-args
     (setq use-buffer-args magit-direct-use-buffer-arguments))
   (let (args files)
@@ -410,34 +410,9 @@ commits before and half after."
      ((when-let (((memq use-buffer-args '(always selected)))
                  (buffer (magit-get-mode-buffer
                           mode nil
-                          (eq use-buffer-args 'selected))))
-        (setq args  (buffer-local-value 'magit-buffer-log-args buffer))
-        (setq files (buffer-local-value 'magit-buffer-log-files buffer))
-        t))
-     ((plist-member (symbol-plist mode) 'magit-log-current-arguments)
-      (setq args (get mode 'magit-log-current-arguments)))
-     ((when-let ((elt (assq (intern (format "magit-log:%s" mode))
-                            transient-values)))
-        (setq args (cdr elt))
-        t))
-     (t
-      (setq args (get mode 'magit-log-default-arguments))))
-    (list args files)))
-
-(defun magit-log--get-value-new (git-info mode &optional use-buffer-args)
-  (unless use-buffer-args
-    (setq use-buffer-args magit-direct-use-buffer-arguments))
-  (let (args files)
-    (cond
-     ((and (memq use-buffer-args '(always selected current))
-           (eq major-mode mode))
-      (setq args  magit-buffer-log-args)
-      (setq files magit-buffer-log-files))
-     ((when-let (((memq use-buffer-args '(always selected)))
-                 (buffer (magit-get-mode-buffer-new
-                          (magit-info-get magit-info-root-enum git-info)
-                          mode nil
-                          (eq use-buffer-args 'selected))))
+                          (eq use-buffer-args 'selected)
+                          (and git-info
+                               (magit-info-get magit-info-root-enum git-info)))))
         (setq args  (buffer-local-value 'magit-buffer-log-args buffer))
         (setq files (buffer-local-value 'magit-buffer-log-files buffer))
         t))
@@ -1348,7 +1323,7 @@ Do not add this to a hook variable."
   (let ((magit-log-count 0))
     (when (looking-at "^\\.\\.\\.")
       (magit-delete-line))
-    (magit-wash-sequence (apply-partially #'magit-log-wash-rev style (if git-info-for-hooks (magit-info-get magit-info-rev-short-head-enum git-info-for-hooks) (magit-abbrev-length))))
+    (magit-wash-sequence (apply-partially #'magit-log-wash-rev style (if magit-buffer-git-info (magit-info-get magit-info-rev-short-head-enum magit-buffer-git-info) (magit-abbrev-length))))
     (if (derived-mode-p 'magit-log-mode 'magit-reflog-mode)
         (when (eq magit-log-count (magit-log-get-commit-limit))
           (magit-insert-section (longer)
@@ -1980,14 +1955,14 @@ then show the last `magit-log-section-commit-count' commits."
   "Insert section showing recent commits.
 Show the last `magit-log-section-commit-count' commits."
   (let* ((start (format "HEAD~%s" magit-log-section-commit-count))
-         (range (and (magit-rev-by-idx git-info-for-hooks magit-log-section-commit-count)
+         (range (and (magit-rev-by-idx magit-buffer-git-info magit-log-section-commit-count)
                      (concat start "..HEAD"))))
     (magit-insert-section ((eval (or type 'recent))
                            (or value range)
                            t)
       (magit-insert-heading "Recent commits")
-      (if git-info-for-hooks
-          (magit--insert-log-for-status git-info-for-hooks)
+      (if magit-buffer-git-info
+          (magit--insert-log-for-status magit-buffer-git-info)
         (magit--insert-log nil
           (and (member "--graph" magit-buffer-log-args) range)
           (cons (format "-n%d" magit-log-section-commit-count)
