@@ -545,7 +545,17 @@ back to `magit-status--setup-buffer-cli'."
 (defun magit-status-refresh-buffer ()
   ;; The server's status op already refreshes the index view; the
   ;; `update-index --refresh' call is only needed on the git-CLI path.
-  (unless magit-buffer-git-info
+  (if magit-buffer-git-info
+      ;; Resolved git-info cells are memoized, so without a fresh
+      ;; alist every refresh would keep showing stale values (e.g.,
+      ;; a deleted refs/stash would still appear to exist).
+      (unless magit--git-info-fresh
+        (require 'magit-client)
+        (let ((git-info (magit-git-info-new
+                         (magit-info-get magit-info-root-enum
+                                         magit-buffer-git-info))))
+          (magit-git-info-prefetch git-info)
+          (setq magit-buffer-git-info git-info)))
     (magit-git-exit-code "update-index" "--refresh"))
   (magit-insert-section (status)
     (magit-run-section-hook 'magit-status-sections-hook)))

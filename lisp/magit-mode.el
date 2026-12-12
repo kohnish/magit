@@ -695,6 +695,13 @@ Each cell is either a resolved value or an (OP . ARGS) spec that
 `magit-info-get' resolves on first access.")
 (put 'magit-buffer-git-info 'permanent-local t)
 
+(defvar magit--git-info-fresh nil
+  "Non-nil while setting up a buffer with a just-created git-info.
+Bound around the initial `magit-refresh-buffer' call in
+`magit-setup-buffer-internal', so that
+`magit-status-refresh-buffer' does not discard the fresh git-info
+and fetch everything again.")
+
 (defun magit-setup-buffer-internal ( mode locked bindings
                                      &optional buffer-or-name directory git-info)
   (let* ((topdir (and git-info (magit-info-get magit-info-root-enum git-info)))
@@ -728,7 +735,8 @@ Each cell is either a resolved value or an (OP . ARGS) spec that
     (magit-display-buffer buffer)
     (with-current-buffer buffer
       (run-hooks 'magit-setup-buffer-hook)
-      (magit-refresh-buffer)
+      (let ((magit--git-info-fresh t))
+        (magit-refresh-buffer))
       (when created
         (run-hooks 'magit-post-create-buffer-hook)))
     buffer))
