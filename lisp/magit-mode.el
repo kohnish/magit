@@ -53,14 +53,21 @@
 
 ;;; Options
 
-(defcustom magit-mode-hook
-  (list #'magit-load-config-extensions)
+;; (defcustom magit-mode-hook
+;;   (list #'magit-load-config-extensions)
+;;   "Hook run when entering a mode derived from Magit mode."
+;;   :package-version '(magit . "3.0.0")
+;;   :group 'magit-modes
+;;   :type 'hook
+;;   :options (list #'magit-load-config-extensions
+;;                  #'bug-reference-mode))
+;; WIP: deprecate
+(defcustom magit-mode-hook nil
   "Hook run when entering a mode derived from Magit mode."
   :package-version '(magit . "3.0.0")
   :group 'magit-modes
   :type 'hook
-  :options (list #'magit-load-config-extensions
-                 #'bug-reference-mode))
+  :options nil)
 
 (defcustom magit-setup-buffer-hook
   (list #'magit-maybe-save-repository-buffers
@@ -76,6 +83,22 @@ should be used instead of this one."
   :group 'magit-modes
   :type 'hook
   :options (list #'magit-maybe-save-repository-buffers
+                 'magit-set-buffer-margin))
+
+(defcustom magit-setup-buffer-hook-new
+  (list #'magit-maybe-save-repository-buffers-new
+        'magit-set-buffer-margin) ; from magit-margin.el
+  "Hook run by `magit-setup-buffer'.
+
+This is run right after displaying the buffer and right before
+generating or updating its content.  `magit-mode-hook' and other,
+more specific, `magit-mode-*-hook's on the other hand are run
+right before displaying the buffer.  Usually one of these hooks
+should be used instead of this one."
+  :package-version '(magit . "2.3.0")
+  :group 'magit-modes
+  :type 'hook
+  :options (list #'magit-maybe-save-repository-buffers-new
                  'magit-set-buffer-margin))
 
 (defcustom magit-pre-refresh-hook
@@ -633,9 +656,16 @@ The buffer's major-mode should derive from `magit-section-mode'."
                            `(list ',var ,form))
                          bindings))))
 
+(defvar-local magit-buffer-git-info nil
+  "Lazy git-info alist for buffers populated by the magit server.
+Each cell is either a resolved value or an (OP . ARGS) spec that
+`magit-info-get' resolves on first access.")
+(put 'magit-buffer-git-info 'permanent-local t)
+
 (defun magit-setup-buffer-internal ( mode locked bindings
-                                     &optional buffer-or-name directory)
-  (let* ((value   (and locked
+                                     &optional buffer-or-name directory git-info)
+  (let* ((topdir (and git-info (magit-info-get magit-info-root-enum git-info)))
+         (value   (and locked
                        (with-temp-buffer
                          (pcase-dolist (`(,var ,val) bindings)
                            (set (make-local-variable var) val))
@@ -643,13 +673,17 @@ The buffer's major-mode should derive from `magit-section-mode'."
                            (magit-buffer-value)))))
          (buffer  (if buffer-or-name
                       (get-buffer-create buffer-or-name)
-                    (magit-get-mode-buffer mode value)))
+                    (magit-get-mode-buffer mode value nil topdir)))
          (section (and buffer (magit-current-section)))
          (created (not buffer)))
     (unless buffer
-      (setq buffer (magit-generate-new-buffer mode value)))
+      (setq buffer (magit-generate-buffer mode value (or directory topdir))))
     (with-current-buffer buffer
       (setq magit-previous-section section)
+      ;; Keep git-info buffer-local so refresh hooks keep using the
+      ;; server path after setup returns.
+      (when git-info
+        (setq-local magit-buffer-git-info git-info))
       (when directory
         (setq default-directory directory))
       (funcall mode)
@@ -842,7 +876,7 @@ into thinking a buffer belongs to a repo that it doesn't.")
 (defvar-local magit-buffer-locked-p nil)
 (put 'magit-buffer-locked-p 'permanent-local t)
 
-(defun magit-get-mode-buffer (mode &optional value frame)
+(defun magit-get-mode-buffer (mode &optional value frame topdir)
   "Return buffer belonging to the current repository whose major-mode is MODE.
 
 If no such buffer exists then return nil.  Multiple buffers with
@@ -858,8 +892,10 @@ If `all', then consider all buffers on all frames.
 If `visible', then only consider buffers on all visible frames.
 If `selected' or t, then only consider buffers on the selected
   frame.
-If a frame, then only consider buffers on that frame."
-  (let ((topdir (magit--toplevel-safe)))
+If a frame, then only consider buffers on that frame.
+TOPDIR defaults to `magit--toplevel-safe'; pass it explicitly when
+the repository root is already known (e.g. from `magit-buffer-git-info')."
+  (let ((topdir (or topdir (magit--toplevel-safe))))
     (cl-flet* ((b (buffer)
                  (with-current-buffer buffer
                    (and (eq major-mode mode)
@@ -880,7 +916,7 @@ If a frame, then only consider buffers on that frame."
         ((or 'selected 't)      (seq-some #'w (window-list (selected-frame))))
         ((guard (framep frame)) (seq-some #'w (window-list frame)))))))
 
-(defun magit-generate-new-buffer (mode &optional value directory)
+(defun magit-generate-buffer (mode &optional value directory)
   (let* ((default-directory (or directory (magit--toplevel-safe)))
          (name (funcall magit-generate-buffer-name-function mode value))
          (buffer (generate-new-buffer name)))
@@ -1185,6 +1221,13 @@ if you so desire."
 
 (defvar-local magit-inhibit-refresh-save nil)
 
+;; WIP: toplevel func
+(defun magit-top-level (git-info)
+  (if-let ((root (and git-info
+                      (magit-info-get magit-info-root-enum git-info))))
+    root
+    (magit-rev-parse-safe "--show-toplevel")))
+
 (defun magit-save-repository-buffers (&optional arg)
   "Save file-visiting buffers belonging to the current repository.
 After any buffer where `buffer-save-without-query' is non-nil
@@ -1192,7 +1235,7 @@ is saved without asking, the user is asked about each modified
 buffer which visits a file in the current repository.  Optional
 argument (the prefix) non-nil means save all with no questions."
   (interactive "P")
-  (when-let ((topdir (magit-rev-parse-safe "--show-toplevel")))
+  (when-let* ((topdir (magit-top-level magit-buffer-git-info)))
     (let ((remote (file-remote-p default-directory))
           (save-some-buffers-action-alist
            `((?Y (lambda (buffer)
@@ -1232,11 +1275,14 @@ argument (the prefix) non-nil means save all with no questions."
                 ;; repositories, due to the required network access.
                 ;;
                 ;; Check whether the file is inside the repository.
-                (equal (or (cdr (assoc default-directory topdirs))
-                           (let ((top (magit-rev-parse-safe "--show-toplevel")))
-                             (push (cons default-directory top) topdirs)
-                             top))
-                       topdir)
+                ;; WIP: probably wrong
+                (if magit-buffer-git-info
+                    (file-in-directory-p default-directory topdir)
+                  (equal (or (cdr (assoc default-directory topdirs))
+                             (let ((top (magit-rev-parse-safe "--show-toplevel")))
+                               (push (cons default-directory top) topdirs)
+                               top))
+                         topdir))
                 ;; Check whether the file is actually writable.
                 (file-writable-p buffer-file-name)
                 (prog1 t

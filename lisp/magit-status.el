@@ -331,6 +331,10 @@ prefix arguments:
 
 (put 'magit-status 'interactive-only 'magit-status-setup-buffer)
 
+(defalias 'magit-status-new 'magit-status
+  "Alias for `magit-status', kept for backward compatibility.
+The server path is now attempted by `magit-status' itself.")
+
 ;;;###autoload
 (defalias 'magit #'magit-status
   "Begin using Magit.
@@ -443,6 +447,35 @@ Type \\[magit-commit] to create a commit.
 
 ;;;###autoload
 (defun magit-status-setup-buffer (&optional directory)
+  "Show the status of the repository containing DIRECTORY.
+Try the magit-server (libgit2) path first; if the server binary is
+missing, fails, or cannot handle the repository, fall back to the
+git-CLI path (`magit-status--setup-buffer-cli')."
+  (unless directory
+    (setq directory default-directory))
+  (when (file-remote-p directory)
+    (magit-git-version-assert))
+  (or (and (not (file-remote-p directory))
+           (magit-status--try-server directory))
+      (magit-status--setup-buffer-cli directory)))
+
+(defun magit-status--try-server (directory)
+  "Return a status buffer for DIRECTORY via magit-server, or nil.
+Nil means the server is unavailable or failed; callers should fall
+back to `magit-status--setup-buffer-cli'."
+  (require 'magit-client)
+  (condition-case nil
+      (let ((default-directory (expand-file-name directory)))
+        ;; Probe the server once; "is-bare" can't fail on any repo
+        ;; shape.  Ops search upward, so DIRECTORY need not be the
+        ;; toplevel.
+        (magit-server-request-op "is-bare" nil nil 5)
+        (let ((git-info (magit-git-info-new default-directory)))
+          (magit-git-info-prefetch git-info)
+          (magit-status--setup-buffer-server git-info)))
+    (error nil)))
+
+(defun magit-status--setup-buffer-cli (&optional directory)
   (unless directory
     (setq directory default-directory))
   (when (file-remote-p directory)
@@ -474,8 +507,46 @@ Type \\[magit-commit] to create a commit.
                   (magit-diff--goto-position file line col staged))))))))
     buf))
 
+
+
+
+(defun magit-status--setup-buffer-server (git-info)
+  (let* ((default-directory (magit-info-get magit-info-root-enum git-info))
+         (d (magit-diff--get-value 'magit-status-mode
+                                   magit-status-use-buffer-arguments
+                                   git-info))
+         (l (magit-log--get-value 'magit-status-mode
+                                  magit-status-use-buffer-arguments
+                                  git-info))
+         (file (and magit-status-goto-file-position
+                    (magit-file-relative-name)))
+         (line (and file (save-restriction (widen) (line-number-at-pos))))
+         (col  (and file (save-restriction (widen) (current-column))))
+         (buf  (magit-setup-buffer-internal
+                #'magit-status-mode nil
+                (list (list 'magit-buffer-diff-args  (nth 0 d))
+                      (list 'magit-buffer-diff-files (nth 1 d))
+                      (list 'magit-buffer-log-args   (nth 0 l))
+                      (list 'magit-buffer-log-files  (nth 1 l)))
+                nil nil git-info)))
+    (when file
+      (with-current-buffer buf
+        (let ((staged (magit-get-section '((staged) (status)))))
+          (if (and staged
+                   (cadr (magit-diff--locate-hunk file line staged)))
+              (magit-diff--goto-position file line col staged)
+            (let ((unstaged (magit-get-section '((unstaged) (status)))))
+              (unless (and unstaged
+                           (magit-diff--goto-position file line col unstaged))
+                (when staged
+                  (magit-diff--goto-position file line col staged))))))))
+    buf))
+
 (defun magit-status-refresh-buffer ()
-  (magit-git-exit-code "update-index" "--refresh")
+  ;; The server's status op already refreshes the index view; the
+  ;; `update-index --refresh' call is only needed on the git-CLI path.
+  (unless magit-buffer-git-info
+    (magit-git-exit-code "update-index" "--refresh"))
   (magit-insert-section (status)
     (magit-run-section-hook 'magit-status-sections-hook)))
 
@@ -516,11 +587,17 @@ If there is no blob buffer in the same frame, then do nothing."
 ;;; Sections
 ;;;; Special Headers
 
+;; WIP: verify-head
+(defun magit-verify-head (git-info)
+  (if git-info
+      (magit-info-get magit-info-head-enum git-info)
+    (magit-rev-verify "HEAD")))
+
 (defun magit-insert-status-headers ()
   "Insert header sections appropriate for `magit-status-mode' buffers.
 The sections are inserted by running the functions on the hook
 `magit-status-headers-hook'."
-  (if (magit-rev-verify "HEAD")
+  (if (magit-verify-head magit-buffer-git-info)
       (magit-insert-headers 'magit-status-headers-hook)
     (insert "In the beginning there was darkness\n\n")))
 
@@ -562,13 +639,17 @@ the status buffer causes this section to disappear again."
       (insert ?\n))))
 
 ;;;; Reference Headers
+(defun magit-rev-format-head-log-line (git-info)
+  (if git-info
+      (magit-info-get magit-info-head-log-line-enum git-info)
+  (magit-rev-format "%h %s" "HEAD")))
 
 (defun magit-insert-head-branch-header (&optional branch)
   "Insert a header line about the current branch.
 If `HEAD' is detached, then insert information about that commit
 instead.  The optional BRANCH argument is for internal use only."
-  (let ((branch (or branch (magit-get-current-branch)))
-        (output (magit-rev-format "%h %s" (or branch "HEAD"))))
+  (let ((branch (or branch (magit-get-current-branch magit-buffer-git-info)))
+        (output (magit-rev-format-head-log-line magit-buffer-git-info)))
     (string-match "^\\([^ ]+\\) \\(.*\\)" output)
     (magit-bind-match-strings (commit summary) output
       (when (equal summary "")
@@ -589,17 +670,24 @@ instead.  The optional BRANCH argument is for internal use only."
           (insert (magit-log--wash-summary summary))
           (insert ?\n))))))
 
+;; WIP: upstream subj
+(defun magit-upstream-subj (git-info &optional upstream)
+  (if magit-buffer-git-info
+      (let ((subj (magit-info-get magit-info-upstream-subj-enum git-info)))
+        (unless (string-empty-p subj) subj))
+    (magit-rev-format "%s" upstream)))
+
 (defun magit-insert-upstream-branch-header (&optional branch upstream keyword)
   "Insert a header line about the upstream of the current branch.
 If no branch is checked out, then insert nothing.  The optional
 arguments are for internal use only."
-  (when-let ((branch (or branch (magit-get-current-branch))))
+  (when-let ((branch (or branch (magit-get-current-branch magit-buffer-git-info))))
     (let ((remote (magit-get "branch" branch "remote"))
           (merge  (magit-get "branch" branch "merge"))
           (rebase (magit-get "branch" branch "rebase")))
       (when (or remote merge)
         (unless upstream
-          (setq upstream (magit-get-upstream-branch branch)))
+          (setq upstream (magit-get-upstream-branch branch magit-buffer-git-info)))
         (magit-insert-section (branch upstream)
           (pcase rebase
             ("true")
@@ -614,7 +702,7 @@ arguments are for internal use only."
                                     " "))
                        upstream " "
                        (magit-log--wash-summary
-                        (or (magit-rev-format "%s" upstream)
+                        (or (magit-upstream-subj magit-buffer-git-info upstream)
                             "(no commit message)")))
              (cond
               ((magit--unnamed-upstream-p remote merge)
@@ -640,7 +728,7 @@ arguments are for internal use only."
 
 (defun magit-insert-push-branch-header ()
   "Insert a header line about the branch the current branch is pushed to."
-  (when-let* ((branch (magit-get-current-branch))
+  (when-let* ((branch (magit-get-current-branch magit-buffer-git-info))
               (target (magit-get-push-branch branch)))
     (magit-insert-section (branch target)
       (insert (format "%-10s" "Push: "))
@@ -665,7 +753,7 @@ arguments are for internal use only."
 
 (defun magit-insert-tags-header ()
   "Insert a header line about the current and/or next tag."
-  (let* ((this-tag (magit-get-current-tag nil t))
+  (let* ((this-tag (magit-get-current-tag nil t magit-buffer-git-info))
          (next-tag (magit-get-next-tag nil t))
          (this-cnt (cadr this-tag))
          (next-cnt (cadr next-tag))
@@ -745,6 +833,12 @@ remote in alphabetic order."
   "Assume-unchanged files" assume-unchanged nil
   magit-insert-assume-unchanged-files)
 
+;; WIP: git config
+(defun magit-config-status-show-untracked-files (git-info)
+  (if git-info
+      (split-string (magit-info-get magit-info-config-status-show-untracked-files-enum git-info) "\0" t)
+    (magit-get "--local" "status.showUntrackedFiles")))
+
 (defun magit-insert-untracked-files ()
   "Maybe insert list of untracked files.
 
@@ -756,7 +850,7 @@ is always ignored."
   (when-let*
       ((value (or (and (local-variable-p 'magit-status-show-untracked-files)
                        magit-status-show-untracked-files)
-                  (pcase (magit-get "--local" "status.showUntrackedFiles")
+                  (pcase (magit-config-status-show-untracked-files magit-buffer-git-info)
                     ((or "no" "off" "false" "0") 'no)
                     ((or "yes" "on" "true" "1") t)
                     ("all" 'all))
@@ -768,10 +862,11 @@ is always ignored."
        (mapcan (lambda (line)
                  (and (eq (aref line 0) ??)
                       (list (substring line 3))))
-               (apply #'magit-git-items "status" "-z" "--porcelain"
-                      (format "--untracked-files=%s"
-                              (if (eq value 'all) "all" "normal"))
-                      "--" files))))))
+               (if magit-buffer-git-info
+                   (split-string (magit-info-get magit-info-status-enum magit-buffer-git-info) "\0" t)
+                 (apply #'magit-git-items "status" "-z" "--porcelain"
+                        (format "--untracked-files=%s" (if (eq value 'all) "all" "normal"))
+                        "--" files)))))))
 
 (defun magit-insert-tracked-files ()
   "Insert a list of tracked files.

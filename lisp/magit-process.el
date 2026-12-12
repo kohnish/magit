@@ -339,7 +339,7 @@ optional NODISPLAY is non-nil also display it."
                                  (and (eq major-mode 'magit-process-mode)
                                       (equal default-directory topdir)))
                                (buffer-list))
-                      (magit-generate-new-buffer 'magit-process-mode
+                      (magit-generate-buffer 'magit-process-mode
                                                  nil topdir))))
       (with-current-buffer buffer
         (if magit-root-section
@@ -475,6 +475,8 @@ Similar to `process-file' but temporarily enable Cygwin's
                 (format-time-string magit-process-record-entry-format)
                 `((?d . ,(abbreviate-file-name default-directory))
                   (?a . ,(magit-process--format-arguments process args)))))))
+  ;; (message "WIP: %s: magit-run: %s %s" default-directory process (mapconcat #'identity args " "))
+  ;; (message "WIP: %s" (with-output-to-string (backtrace)))
   (let ((process-environment (magit-process-environment))
         (default-process-coding-system (magit--process-coding-system)))
     (apply #'process-file process infile buffer display args)))

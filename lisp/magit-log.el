@@ -398,7 +398,7 @@ commits before and half after."
       (magit--transient-args-and-files)
     (magit-log--get-value (or mode 'magit-log-mode))))
 
-(defun magit-log--get-value (mode &optional use-buffer-args)
+(defun magit-log--get-value (mode &optional use-buffer-args git-info)
   (unless use-buffer-args
     (setq use-buffer-args magit-direct-use-buffer-arguments))
   (let (args files)
@@ -410,7 +410,9 @@ commits before and half after."
      ((when-let (((memq use-buffer-args '(always selected)))
                  (buffer (magit-get-mode-buffer
                           mode nil
-                          (eq use-buffer-args 'selected))))
+                          (eq use-buffer-args 'selected)
+                          (and git-info
+                               (magit-info-get magit-info-root-enum git-info)))))
         (setq args  (buffer-local-value 'magit-buffer-log-args buffer))
         (setq files (buffer-local-value 'magit-buffer-log-files buffer))
         t))
@@ -1203,6 +1205,28 @@ Do not add this to a hook variable."
         args)
       "--use-mailmap" "--no-prefix" revs "--" files)))
 
+(defun magit--git-wash-logs (insert-string)
+  (declare (indent 2))
+  (let ((beg (point)))
+    (insert insert-string)
+    (unless (bolp)
+      (insert "\n"))
+    (save-restriction
+      (narrow-to-region beg (point))
+      (goto-char beg)
+      (goto-char (line-beginning-position))
+      (magit-wash-sequence (apply-partially #'magit-log-wash-log 'log '("--format=%h%x0c%D%x0c%x0c%aN%x0c%at%x0c%s"
+                                                                   "--decorate=full"
+                                                                   "-n30"
+                                                                   "--use-mailmap"
+                                                                   "--no-prefix"
+                                                                   "--")))
+      (unless (eq (char-before) ?\n)
+        (insert ?\n)))))
+
+(defun magit--insert-log-for-status (git-info)
+  (magit--git-wash-logs (magit-info-get magit-info-logs-enum git-info)))
+
 (cl-defmethod magit-menu-common-value ((_section magit-commit-section))
   (or (magit-diff--region-range)
       (oref (magit-current-section) value)))
@@ -1299,8 +1323,7 @@ Do not add this to a hook variable."
   (let ((magit-log-count 0))
     (when (looking-at "^\\.\\.\\.")
       (magit-delete-line))
-    (magit-wash-sequence (apply-partially #'magit-log-wash-rev style
-                                          (magit-abbrev-length)))
+    (magit-wash-sequence (apply-partially #'magit-log-wash-rev style (if magit-buffer-git-info (magit-info-get magit-info-rev-short-head-enum magit-buffer-git-info) (magit-abbrev-length))))
     (if (derived-mode-p 'magit-log-mode 'magit-reflog-mode)
         (when (eq magit-log-count (magit-log-get-commit-limit))
           (magit-insert-section (longer)
@@ -1920,21 +1943,31 @@ then show the last `magit-log-section-commit-count' commits."
       (magit--insert-log nil "@{upstream}.." magit-buffer-log-args)
       (magit-log-insert-child-count))))
 
+(defun magit-rev-by-idx (git-info idx)
+  (if git-info
+      (let ((str (magit-info-get magit-info-rev-by-idx-enum git-info)))
+        (if (string-empty-p str)
+          nil
+          str))
+  (magit-git-string-p "rev-parse" "--verify" (format "HEAD~%s" idx))))
+
 (defun magit-insert-recent-commits (&optional type value)
   "Insert section showing recent commits.
 Show the last `magit-log-section-commit-count' commits."
   (let* ((start (format "HEAD~%s" magit-log-section-commit-count))
-         (range (and (magit-rev-verify start)
+         (range (and (magit-rev-by-idx magit-buffer-git-info magit-log-section-commit-count)
                      (concat start "..HEAD"))))
     (magit-insert-section ((eval (or type 'recent))
                            (or value range)
                            t)
       (magit-insert-heading "Recent commits")
-      (magit--insert-log nil
-        (and (member "--graph" magit-buffer-log-args) range)
-        (cons (format "-n%d" magit-log-section-commit-count)
-              (--remove (string-prefix-p "-n" it)
-                        magit-buffer-log-args))))))
+      (if magit-buffer-git-info
+          (magit--insert-log-for-status magit-buffer-git-info)
+        (magit--insert-log nil
+          (and (member "--graph" magit-buffer-log-args) range)
+          (cons (format "-n%d" magit-log-section-commit-count)
+                (--remove (string-prefix-p "-n" it)
+                          magit-buffer-log-args)))))))
 
 (magit-define-section-jumper magit-jump-to-unpushed-to-pushremote
   "Unpushed to <push-remote>" unpushed "@{push}.."

@@ -335,6 +335,8 @@ to do the following.
 
 (defun magit-git-exit-code (&rest args)
   "Execute Git with ARGS, returning its exit code."
+  ;; (message "WIP: magit-git: git %s" args)
+  ;; (message "WIP: %s" (with-output-to-string (backtrace)))
   (magit-process-git nil args))
 
 (defun magit-git-success (&rest args)
@@ -705,6 +707,14 @@ See info node `(magit)Debugging Tools' for more information."
                           (magit--safe-git-version))))))))
 
 ;;; Variables
+;; WIP: list-z
+(defun magit-parse-config-list-z (raw)
+  (split-string raw "\0" t))
+
+(defun magit-list-z (git-info)
+  (if git-info
+      (magit-parse-config-list-z (magit-info-get magit-info-list-z-enum git-info))
+      (magit-git-items "config" "--list" "-z")))
 
 (defun magit-config-get-from-cached-list (key)
   (gethash
@@ -712,9 +722,11 @@ See info node `(magit)Debugging Tools' for more information."
    (let* ((key (replace-regexp-in-string "\\`[^.]+" #'downcase key t t))
           (key (replace-regexp-in-string "[^.]+\\'" #'downcase key t t)))
      key)
-   (magit--with-refresh-cache (cons (magit-toplevel) 'config)
+   ;; WIP: top-level 2
+   (magit--with-refresh-cache (cons (magit-top-level magit-buffer-git-info) 'config)
      (let ((configs (make-hash-table :test #'equal)))
-       (dolist (conf (magit-git-items "config" "--list" "-z"))
+       ;; WIP: list-z
+       (dolist (conf (magit-list-z magit-buffer-git-info))
          (let* ((nl-pos (cl-position ?\n conf))
                 (key (substring conf 0 nl-pos))
                 (val (if nl-pos (substring conf (1+ nl-pos)) "")))
@@ -800,6 +812,11 @@ Also see `magit-git-config-p'."
         (expand-file-name (convert-standard-filename path) dir)
       dir)))
 
+(defun magit-dot-git-dir (git-info)
+  (if git-info
+      (magit-info-get magit-info-dot-git-dir-enum git-info)
+    (magit-rev-parse-safe "--git-dir")))
+
 (defun magit-gitdir (&optional directory)
   "Return the absolute and resolved path of the .git directory.
 
@@ -811,7 +828,7 @@ not located inside a Git repository, then return nil."
     (magit--with-refresh-cache (list default-directory 'magit-gitdir)
       (magit--with-safe-default-directory nil
         (and-let*
-            ((dir (magit-rev-parse-safe "--git-dir"))
+            ((dir (magit-dot-git-dir magit-buffer-git-info))
              (dir (file-name-as-directory (magit-expand-git-file-name dir))))
           (if (file-remote-p dir)
               dir
@@ -1598,10 +1615,17 @@ to, or to some other symbolic-ref that points to the same ref."
                (funcall predicate module))
            module))))
 
-(defun magit-get-current-branch ()
+(defun magit-get-current-branch (&optional git-info)
   "Return the refname of the currently checked out branch.
-Return nil if no branch is currently checked out."
-  (magit-git-string "symbolic-ref" "--short" "HEAD"))
+Return nil if no branch is currently checked out.
+When GIT-INFO (a lazy alist from `magit-git-info-new') is non-nil,
+read the branch from the magit-server instead of running git."
+  (if git-info
+      (let ((branch (magit-info-get magit-info-branch-enum git-info)))
+        ;; The server returns "" for detached HEAD; treat as nil like
+        ;; the git-CLI path does.
+        (unless (string-empty-p branch) branch))
+    (magit-git-string "symbolic-ref" "--short" "HEAD")))
 
 (defvar magit-get-previous-branch-timeout 0.5
   "Maximum time to spend in `magit-get-previous-branch'.
@@ -1678,7 +1702,31 @@ remote-tracking branch ref."
   (and-let* ((branch (or branch (magit-get-current-branch))))
     (magit-ref-fullname (concat branch "@{upstream}"))))
 
-(defun magit-get-upstream-branch (&optional branch)
+(defun magit-get-upstream-branch (&optional branch git-info)
+  "Return the name of the upstream branch of BRANCH.
+It BRANCH is nil, then return the upstream of the current branch
+if any, nil otherwise.  If the upstream is not configured, the
+configured remote is an url, or the named branch does not exist,
+then return nil.  I.e., return the name of an existing local or
+remote-tracking branch.  The returned string is colorized
+according to the branch type.
+When GIT-INFO is non-nil and BRANCH is the current branch (or
+nil), read the upstream from the magit-server instead."
+  (if (and git-info
+           (let ((current (magit-get-current-branch git-info)))
+             (or (null branch) (equal branch current))))
+      (let ((upstream (magit-info-get magit-info-upstream-branch-enum git-info)))
+        (unless (string-empty-p upstream) upstream))
+    (magit--with-refresh-cache
+        (list default-directory 'magit-get-upstream-branch branch)
+      (and-let* ((branch (or branch (magit-get-current-branch)))
+                 (upstream (magit-ref-abbrev (concat branch "@{upstream}"))))
+        (magit--propertize-face
+         upstream (if (equal (magit-get "branch" branch "remote") ".")
+                      'magit-branch-local
+                    'magit-branch-remote))))))
+
+(defun magit-get-upstream-branch-master (git-info &optional branch)
   "Return the name of the upstream branch of BRANCH.
 It BRANCH is nil, then return the upstream of the current branch
 if any, nil otherwise.  If the upstream is not configured, the
@@ -1686,14 +1734,17 @@ configured remote is an url, or the named branch does not exist,
 then return nil.  I.e., return the name of an existing local or
 remote-tracking branch.  The returned string is colorized
 according to the branch type."
-  (magit--with-refresh-cache
-      (list default-directory 'magit-get-upstream-branch branch)
-    (and-let* ((branch (or branch (magit-get-current-branch)))
-               (upstream (magit-ref-abbrev (concat branch "@{upstream}"))))
-      (magit--propertize-face
-       upstream (if (equal (magit-get "branch" branch "remote") ".")
-                    'magit-branch-local
-                  'magit-branch-remote)))))
+  (if (and git-info (string-equal branch "master"))
+      (let ((upstream (magit-info-get magit-info-upstream-branch-master-enum git-info)))
+        (unless (string-empty-p upstream) upstream))
+      (magit--with-refresh-cache
+          (list default-directory 'magit-get-upstream-branch branch)
+        (and-let* ((branch (or branch (magit-get-current-branch)))
+                   (upstream (magit-ref-abbrev (concat branch "@{upstream}"))))
+          (magit--propertize-face
+           upstream (if (equal (magit-get "branch" branch "remote") ".")
+                        'magit-branch-local
+                      'magit-branch-remote))))))
 
 (defun magit-get-indirect-upstream-branch (branch &optional force)
   (let ((remote (magit-get "branch" branch "remote")))
@@ -1866,20 +1917,26 @@ the name of a remote and REF is the ref local to the remote."
                        (magit-list-remotes))
              (error "Invalid branch name %s" branch)))))
 
-(defun magit-get-current-tag (&optional rev with-distance)
+(defun magit-get-current-tag (&optional rev with-distance git-info)
   "Return the closest tag reachable from REV.
 
 If optional REV is nil, then default to `HEAD'.
 If optional WITH-DISTANCE is non-nil then return (TAG COMMITS),
 if it is `dirty' return (TAG COMMIT DIRTY). COMMITS is the number
 of commits in `HEAD' but not in TAG and DIRTY is t if there are
-uncommitted changes, nil otherwise."
-  (and-let* ((str (magit-git-str "describe" "--long" "--tags"
-                                 (and (eq with-distance 'dirty) "--dirty")
-                                 rev)))
-    (save-match-data
-      (string-match
-       "\\(.+\\)-\\(?:0[0-9]*\\|\\([0-9]+\\)\\)-g[0-9a-z]+\\(-dirty\\)?$" str)
+uncommitted changes, nil otherwise.
+When GIT-INFO is non-nil and REV is nil, read the describe output
+from the magit-server instead of running git."
+  (save-match-data
+    (and-let* ((str (if (and git-info (null rev))
+                        (magit-info-get magit-info-tag-desc-enum git-info)
+                      (magit-git-str "describe" "--long" "--tags"
+                                     (and (eq with-distance 'dirty) "--dirty")
+                                     rev)))
+               ((not (string-empty-p str)))
+               ((string-match
+                 "\\(.+\\)-\\(?:0[0-9]*\\|\\([0-9]+\\)\\)-g[0-9a-z]+\\(-dirty\\)?$"
+                 str)))
       (if with-distance
           `(,(match-string 1 str)
             ,(string-to-number (or (match-string 2 str) "0"))
@@ -1894,7 +1951,10 @@ If no such tag can be found or if the distance is 0 (in which
 case it is the current tag, not the next), return nil instead.
 If optional WITH-DISTANCE is non-nil, then return (TAG COMMITS)
 where COMMITS is the number of commits in TAG but not in REV."
-  (and-let* ((str (magit-git-str "describe" "--contains" (or rev "HEAD"))))
+  ;; WIP: tag or 0
+  (and-let* ((str (if (and magit-buffer-git-info (not rev))
+                      (magit-info-get magit-info-opt-tag-desc-head-enum magit-buffer-git-info)
+                      (magit-git-str "describe" "--contains" (or rev "HEAD")))))
     (save-match-data
       (when (string-match "^[^^~]+" str)
         (setq str (match-string 0 str))
@@ -2079,6 +2139,11 @@ PATH has to be relative to the super-repository."
        10 -5)
     (magit-git-string "submodule--helper" "name" path)))
 
+(defun magit-worktree-porcelain (git-info)
+  (if git-info
+      (split-string (magit-info-get magit-info-worktree-porcelain-enum git-info) "\0" t)
+    (magit-git-items "worktree" "list" "--porcelain" "-z")))
+
 (defun magit-list-worktrees ()
   "Return list of the worktrees of this repository.
 
@@ -2092,9 +2157,9 @@ would claim a worktree is bare, even though the working tree is
 specified using `core.worktree'."
   (let ((remote (file-remote-p default-directory))
         worktrees worktree)
-    (dolist (line (if (magit-git-version>= "2.36")
-                      (magit-git-items "worktree" "list" "--porcelain" "-z")
-                    (magit-git-lines "worktree" "list" "--porcelain")))
+    ;; WIP: deprecate magit-version
+    ;; WIP: worktree first extra slash?
+    (dolist (line (magit-worktree-porcelain magit-buffer-git-info))
       (cond ((string-prefix-p "worktree" line)
              (let ((path (substring line 9)))
                (when remote
@@ -2105,6 +2170,7 @@ specified using `core.worktree'."
                ;; what it is supposed to do and not what we want.
                ;; However, if the worktree has been removed, then
                ;; we want to return it anyway; instead of nil.
+               ;; WIP: supporting worktree in the same magit-server process might be tricky
                (setq path (or (magit-toplevel path) path))
                (setq worktree (list path nil nil nil nil nil nil))
                (push worktree worktrees)))
@@ -2299,6 +2365,38 @@ In log and revision buffers the first regexp submatch becomes the
 In refs buffers the displayed text is controlled by other means
 and this option only controls what face is used.")
 
+(defun verify-tag-master (git-info name)
+  (if git-info
+      (cond
+       ((string-equal name "master")
+        (let ((str (magit-info-get magit-info-tag-master-enum git-info)))
+          (if (string-empty-p str)
+              nil
+            str)))
+       ((string-equal name "origin/master")
+        (let ((str (magit-info-get magit-info-tag-origin-master-enum git-info)))
+          (if (string-empty-p str)
+              nil
+            str)))
+       ((string-equal name "origin/HEAD")
+        (let ((str (magit-info-get magit-info-tag-origin-head-enum git-info)))
+          (if (string-empty-p str)
+              nil
+            str)))
+       (t (magit-rev-verify (concat "refs/tags/" name))))
+    (magit-rev-verify (concat "refs/tags/" name))))
+
+(defun magit--origin-head (git-info remote-name)
+  (if git-info
+      (cond
+       ((string-equal remote-name "origin")
+        (let ((str (magit-info-get magit-info-origin-head-enum git-info)))
+          (if (string-empty-p str)
+              nil
+            str)))
+       (t (magit-git-string "symbolic-ref" (format "refs/remotes/%s/HEAD" remote-name))))
+    (magit-git-string "symbolic-ref" (format "refs/remotes/%s/HEAD" remote-name))))
+
 (defun magit-format-ref-labels (string)
   (save-match-data
     (let ((refs (split-string
@@ -2311,7 +2409,7 @@ and this option only controls what face is used.")
                (name (match-string 1 ref))
                (name (if (and name
                               (not (string-prefix-p "refs/tags/" ref))
-                              (magit-rev-verify (concat "refs/tags/" name)))
+                              (verify-tag-master magit-buffer-git-info name))
                          (magit-ref-abbrev ref)
                        (or name ref)))
                (name (magit--propertize-face name face)))
@@ -2332,16 +2430,14 @@ and this option only controls what face is used.")
                          (b (match-string 2 name)))
                      (and (not (equal b "HEAD"))
                           (if (equal (concat "refs/remotes/" name)
-                                     (magit-git-string
-                                      "symbolic-ref"
-                                      (format "refs/remotes/%s/HEAD" r)))
+                                     (magit--origin-head magit-buffer-git-info r))
                               (magit--propertize-face
                                name 'magit-branch-remote-head)
                             name)))
                  name))
              remotes))
-      (let* ((current (magit-get-current-branch))
-             (target  (magit-get-upstream-branch current)))
+      (let* ((current (magit-get-current-branch magit-buffer-git-info))
+             (target  (magit-get-upstream-branch-master magit-buffer-git-info current)))
         (dolist (name branches)
           (let ((push (car (member (magit-get-push-branch name) remotes))))
             (when push
