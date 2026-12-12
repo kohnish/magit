@@ -27,3 +27,32 @@
 magit-server-valgrind.log
 __pycache__/
 *.pyc
+
+# CMake in-source build artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+/cmake-build-debug/
+/build/
+
+# Fetched dependencies' build trees
+*_build-prefix/
+/ext/*.a
+/ext/libgit2/
+/ext/libuv/
+/ext/libmsgpack-c/
+/ext/libunity/
+/ext/libutf8proc/
+/ext/openssl/
+
+# Built server binaries
+/src/magit-server
+/src/test-magit-server
+
+# Generated at build time
+/magit-autoloads.el
+/magit-pkg.el
