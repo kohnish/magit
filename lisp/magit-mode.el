@@ -504,6 +504,39 @@ to the kill ring."
   (user-error "There is no thing at point that we know how to copy"))
 (put 'magit-copy-thing 'completion-predicate #'ignore)
 
+(defun magit-copy-region (&optional beg end)
+  "Copy the active region to the kill ring.
+This is like `copy-region-as-kill', but if the region spans
+multiple lines, then copy the complete lines that it touches,
+instead of just the text between point and mark.  The line
+containing point is always copied in full, even if point is at
+the beginning of that line."
+  (interactive)
+  (let ((beg (or beg (region-beginning)))
+        (end (or end (region-end))))
+    (if (or (= beg end)
+            (eq (line-number-at-pos beg)
+                (line-number-at-pos (1- end))))
+        (copy-region-as-kill beg end)
+      (let ((nbeg (save-excursion
+                   (goto-char beg)
+                   (line-beginning-position)))
+            (nend (save-excursion
+                    (goto-char end)
+                    (if (and (bolp) (/= end (point)))
+                        ;; The region ends right before this line;
+                        ;; the mark is there, not point.
+                        end
+                      (min (point-max) (1+ (line-end-position)))))))
+        (kill-new (filter-buffer-substring nbeg nend))))))
+
+(define-advice kill-ring-save (:around (orig beg end &optional region) magit-mode)
+  (if (and (use-region-p)
+           (= beg (region-beginning))
+           (= end (region-end)))
+      (magit-copy-region beg end)
+    (funcall orig beg end region)))
+
 ;;;###autoload
 (defun magit-info ()
   "Visit the Magit manual."

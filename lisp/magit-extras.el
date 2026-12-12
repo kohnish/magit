@@ -741,8 +741,8 @@ When the current section is a branch or a tag, and a prefix
 argument is used, then save the revision at its tip to the
 `kill-ring' instead of the reference name.
 
-When the region is active, then save that to the `kill-ring',
-like `kill-ring-save' would, instead of behaving as described
+When the region is active, then save that to the `kill-ring'
+using `magit-copy-region', instead of behaving as described
 above.  If a prefix argument is used and the region is within
 a hunk, then strip the diff marker column and keep only either
 the added or removed lines, depending on the sign of the prefix
@@ -762,7 +762,7 @@ argument."
        (replace-regexp-in-string "^[ +-]" "")))
     (deactivate-mark))
    ((use-region-p)
-    (call-interactively #'copy-region-as-kill))
+    (magit-copy-region))
    (t
     (when-let* ((section (magit-current-section))
                 (value (oref section value)))
@@ -804,8 +804,8 @@ been the best pick.
 In such buffers it is often more useful to save the value of
 the current section instead, using `magit-copy-section-value'.
 
-When the region is active, then save that to the `kill-ring',
-like `kill-ring-save' would, instead of behaving as described
+When the region is active, then save that to the `kill-ring'
+using `magit-copy-region', instead of behaving as described
 above.
 
 When `magit-copy-revision-abbreviated' is non-nil, save the
@@ -813,7 +813,7 @@ abbreviated revision to the `kill-ring' and the
 `magit-revision-stack'."
   (interactive)
   (if (use-region-p)
-      (call-interactively #'copy-region-as-kill)
+      (magit-copy-region)
     (when-let ((rev (or magit-buffer-revision
                         (cl-case major-mode
                           (magit-diff-mode

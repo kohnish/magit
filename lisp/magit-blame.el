@@ -923,10 +923,10 @@ Cycle through the elements of option `magit-blame-styles'."
   "Save hash of the current chunk's commit to the kill ring.
 
 When the region is active, then save the region's content
-instead of the hash, like `kill-ring-save' would."
+instead of the hash, using `magit-copy-region'."
   (interactive)
   (if (use-region-p)
-      (call-interactively #'copy-region-as-kill)
+      (magit-copy-region)
     (kill-new (message "%s" (oref (magit-current-blame-chunk) orig-rev)))))
 
 ;;; Popup
