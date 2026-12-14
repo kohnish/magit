@@ -3096,7 +3096,8 @@ satisfying PRED, which is called with the two status characters."
              (and (> (length line) 1)
                   (funcall pred (aref line 0) (aref line 1))))
            (split-string
-            (magit-info-get magit-info-status-enum git-info) "\0" t)))
+            (or (magit-info-get magit-info-status-enum git-info) "")
+            "\0" t)))
 
 (defun magit--git-info-worktree-changes-p (git-info)
   "Non-nil if GIT-INFO has entries with a worktree-side (Y) status.

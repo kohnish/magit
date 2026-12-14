@@ -152,18 +152,21 @@ setting this variable.")
               (throw 'magit-server-filter-done nil)
             (let* ((payload (substring buffer 4 (+ 4 len)))
                    (remaining (substring buffer (+ 4 len)))
-                   (msg (msgpack-read-from-string payload)))
+                   (msg (ignore-errors (msgpack-read-from-string payload))))
               ;; (message "[%s] decoded: %S"
               ;;          git-root
               ;;          msg)
-              (let* ((request-id (cdr (assq 0 msg)))
+              (let* ((request-id (and (listp msg) (cdr (assq 0 msg))))
                      (callback
                       (and request-id
                            (magit-server-find-callback
                             process
                             request-id))))
-                (when request-id (cl-assert callback))
-                (funcall callback msg))
+                ;; A response we cannot decode or that has no pending
+                ;; callback must not kill the filter: frame boundaries
+                ;; come from the length prefix, so later frames in the
+                ;; same chunk still parse fine.
+                (when callback (funcall callback msg)))
               (setq buffer remaining))))))
     (magit-server-set-buffer
      git-root

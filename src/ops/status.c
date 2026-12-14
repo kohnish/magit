@@ -12,6 +12,35 @@
 #include "ops.h"
 #include "util.h"
 
+/* Mirror `git status': honor status.showUntrackedFiles=no by skipping
+ * untracked enumeration entirely.  Besides matching CLI output, this
+ * avoids stating every untracked path — which can be slow on huge
+ * worktrees and fatal on entries the platform filesystem layer
+ * cannot resolve (e.g. MSYS-style symlinks on Windows). */
+static int status_show_untracked(git_repository *repo) {
+    git_config *cfg = NULL;
+    git_config_entry *entry = NULL;
+    int show = 1;
+
+    if (git_repository_config_snapshot(&cfg, repo) == 0) {
+        if (git_config_get_entry(&entry, cfg, "status.showUntrackedFiles") == 0) {
+            if (entry->value &&
+                (strcmp(entry->value, "no") == 0 ||
+                 strcmp(entry->value, "false") == 0 ||
+                 strcmp(entry->value, "off") == 0 ||
+                 strcmp(entry->value, "0") == 0))
+                show = 0;
+            git_config_entry_free(entry);
+        } else {
+            git_error_clear();
+        }
+        git_config_free(cfg);
+    } else {
+        git_error_clear();
+    }
+    return show;
+}
+
 static int status_porcelain_z(git_repository *repo, kstring_t *out) {
     GIT_STATUS_CLEANUP git_status_list *status = NULL;
     git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -21,11 +50,13 @@ static int status_porcelain_z(git_repository *repo, kstring_t *out) {
 
     opts.version = GIT_STATUS_OPTIONS_VERSION;
     opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-    opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
+    opts.flags = GIT_STATUS_OPT_INCLUDE_UNREADABLE |
                  GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX |
                  GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR |
                  GIT_STATUS_OPT_UPDATE_INDEX |
                  GIT_STATUS_OPT_SORT_CASE_SENSITIVELY;
+    if (status_show_untracked(repo))
+        opts.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED;
     /* untracked-files=normal: do NOT set
      * GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS -- that corresponds to
      * --untracked-files=all and lists every file inside new dirs
