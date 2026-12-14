@@ -306,19 +306,25 @@ prefix arguments:
   then fall back to the same behavior as with two prefix
   arguments."
   (interactive
-   (let ((magit--refresh-cache (list (cons 0 0))))
-     (list (and (or current-prefix-arg (not (magit-toplevel)))
-                (progn (magit--assert-usable-git)
-                       (magit-read-repository
-                        (>= (prefix-numeric-value current-prefix-arg) 16))))
-           magit--refresh-cache)))
+   (magit-status--read-args))
+  (magit-status--run directory cache #'magit-status-setup-buffer))
+
+(defun magit-status--read-args ()
+  (let ((magit--refresh-cache (list (cons 0 0))))
+    (list (and (or current-prefix-arg (not (magit-toplevel)))
+               (progn (magit--assert-usable-git)
+                      (magit-read-repository
+                       (>= (prefix-numeric-value current-prefix-arg) 16))))
+          magit--refresh-cache)))
+
+(defun magit-status--run (directory cache setup-buffer)
   (let ((magit--refresh-cache (or cache (list (cons 0 0)))))
     (if directory
         (let ((toplevel (magit-toplevel directory)))
           (setq directory (file-name-as-directory
                            (expand-file-name directory)))
           (if (and toplevel (file-equal-p directory toplevel))
-              (magit-status-setup-buffer directory)
+              (funcall setup-buffer directory)
             (when (y-or-n-p
                    (if toplevel
                        (format "%s is a repository.  Create another in %s? "
@@ -327,13 +333,21 @@ prefix arguments:
               ;; Creating a new repository invalidates cached values.
               (setq magit--refresh-cache nil)
               (magit-init directory))))
-      (magit-status-setup-buffer default-directory))))
+      (funcall setup-buffer default-directory))))
 
 (put 'magit-status 'interactive-only 'magit-status-setup-buffer)
 
-(defalias 'magit-status-new 'magit-status
-  "Alias for `magit-status', kept for backward compatibility.
-The server path is now attempted by `magit-status' itself.")
+;;;###autoload
+(defun magit-status-new (&optional directory cache)
+  "Show the status of the current Git repository in a buffer.
+
+Like `magit-status', but explicitly uses the magit-server
+(libgit2) backend via `magit-status-new-setup-buffer'.  The
+git-CLI path is only used as a fallback when the server is
+unavailable or fails."
+  (interactive
+   (magit-status--read-args))
+  (magit-status--run directory cache #'magit-status-new-setup-buffer))
 
 ;;;###autoload
 (defalias 'magit #'magit-status
@@ -447,22 +461,15 @@ Type \\[magit-commit] to create a commit.
 
 ;;;###autoload
 (defun magit-status-setup-buffer (&optional directory)
-  "Show the status of the repository containing DIRECTORY.
-Try the magit-server (libgit2) path first; if the server binary is
-missing, fails, or cannot handle the repository, fall back to the
-git-CLI path (`magit-status--setup-buffer-cli')."
   (unless directory
     (setq directory default-directory))
   (when (file-remote-p directory)
     (magit-git-version-assert))
-  (or (and (not (file-remote-p directory))
-           (magit-status--try-server directory))
-      (magit-status--setup-buffer-cli directory)))
 
 (defun magit-status--try-server (directory)
   "Return a status buffer for DIRECTORY via magit-server, or nil.
 Nil means the server is unavailable or failed; callers should fall
-back to `magit-status--setup-buffer-cli'."
+back to `magit-status-setup-buffer'."
   (require 'magit-client)
   (condition-case nil
       (let ((default-directory (expand-file-name directory)))
@@ -475,11 +482,18 @@ back to `magit-status--setup-buffer-cli'."
           (magit-status--setup-buffer-server git-info)))
     (error nil)))
 
-(defun magit-status--setup-buffer-cli (&optional directory)
+(defun magit-status-new-setup-buffer (&optional directory)
+  "Show the status of the repository containing DIRECTORY.
+Try the magit-server (libgit2) path first; if the server binary is
+missing, fails, or cannot handle the repository, fall back to the
+git-CLI path (`magit-status-setup-buffer')."
   (unless directory
     (setq directory default-directory))
   (when (file-remote-p directory)
     (magit-git-version-assert))
+  (or (and (not (file-remote-p directory))
+           (magit-status--try-server directory))
+      (magit-status-setup-buffer directory)))
   (let* ((default-directory directory)
          (d (magit-diff--get-value 'magit-status-mode
                                    magit-status-use-buffer-arguments))
