@@ -6,7 +6,8 @@
 #include <string.h>
 #include <uv.h>
 #ifdef _WIN32
-#include <io.h> /* _get_osfhandle, _read */
+#include <fcntl.h> /* _O_BINARY */
+#include <io.h> /* _get_osfhandle, _read, _setmode */
 #include <windows.h>
 #include <process.h> /* _beginthreadex */
 #endif
@@ -143,6 +144,15 @@ int main(int argc, char* argv[]) {
     static uv_tty_t tty_handle;
 #endif
     static uv_signal_t sig_handle;
+
+#ifdef _WIN32
+    /* The msgpack stream is binary: without this, the CRT text-mode
+     * translation turns every 0x0a payload byte into 0x0d 0x0a on
+     * stdout (and collapses 0x0d 0x0a on stdin), corrupting frame
+     * lengths and desyncing the client. */
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     /* Op requests fan out over libuv's threadpool; the default of 4
      * would serialize ~20 ops into waves.  Must be set before the
