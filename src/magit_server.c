@@ -5,6 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <uv.h>
+#ifdef _WIN32
+#include <io.h> /* _get_osfhandle, _read */
+#include <windows.h>
+#include <process.h> /* _beginthreadex */
+#endif
 #include "platform.h"
 #include "msgpack_handler.h"
 #include <git2/sys/errors.h>
@@ -19,7 +24,9 @@ enum parser_state {
 };
 
 static enum parser_state g_state = READ_LENGTH;
+#ifndef _WIN32
 static char g_read_buffer[65536];
+#endif
 static unsigned char g_length_buf[LENGTH_SIZE];
 static size_t g_length_received = 0;
 static char g_payload_buf[MAX_MESSAGE_SIZE];
@@ -28,7 +35,10 @@ static size_t g_payload_received = 0;
 
 static void protocol_error(uv_stream_t *stream, const char *msg) {
     fprintf(stderr, "protocol error: %s\n", msg);
-    uv_close((uv_handle_t *)stream, NULL);
+    if (stream)
+        uv_close((uv_handle_t *)stream, NULL);
+    else
+        exit(1);
 }
 
 static void reset_parser(void) {
@@ -38,7 +48,8 @@ static void reset_parser(void) {
     g_payload_received = 0;
 }
 
-static void consume_bytes(uv_stream_t *stream, const unsigned char *data, size_t len) {
+static void consume_bytes(uv_loop_t *loop, uv_stream_t *stream,
+                          const unsigned char *data, size_t len) {
     size_t offset = 0;
     while (offset < len) {
         if (g_state == READ_LENGTH) {
@@ -77,12 +88,13 @@ static void consume_bytes(uv_stream_t *stream, const unsigned char *data, size_t
             if (g_payload_received < g_payload_length) {
                 continue;
             }
-            msgpack_handler_recv(stream->loop, g_payload_buf, g_payload_length);
+            msgpack_handler_recv(loop, g_payload_buf, g_payload_length);
             reset_parser();
         }
     }
 }
 
+#ifndef _WIN32
 static void alloc_buffer(uv_handle_t *handle, size_t suggested_size, uv_buf_t *buf) {
     (void)handle;
     (void)suggested_size;
@@ -97,8 +109,9 @@ static void read_stdin(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) 
     if (nread == 0) {
         return;
     }
-    consume_bytes(stream, (unsigned char *)buf->base, (size_t)nread);
+    consume_bytes(stream->loop, stream, (unsigned char *)buf->base, (size_t)nread);
 }
+#endif
 
 static void on_signal(uv_signal_t *handle, int signum) {
     if (signum == SIGINT) {
@@ -106,9 +119,29 @@ static void on_signal(uv_signal_t *handle, int signum) {
     }
 }
 
+#ifdef _WIN32
+/* libuv cannot read from a pipe on Windows (uv_pipe_open requires an
+ * overlapped handle that a CRT stdin pipe does not have), so stdin is
+ * drained on a plain reader thread instead.  msgpack_handler_recv only
+ * parses and queues work via uv_queue_work, which is thread-safe. */
+static unsigned __cdecl stdin_reader(void *param) {
+    uv_loop_t *loop = param;
+    unsigned char buf[65536];
+    for (;;) {
+        int n = _read(STDIN_FILENO, buf, (unsigned)sizeof(buf));
+        if (n <= 0)
+            break;
+        consume_bytes(loop, NULL, buf, (size_t)n);
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char* argv[]) {
     static uv_loop_t loop;
+#ifndef _WIN32
     static uv_tty_t tty_handle;
+#endif
     static uv_signal_t sig_handle;
 
     /* Op requests fan out over libuv's threadpool; the default of 4
@@ -128,8 +161,19 @@ int main(int argc, char* argv[]) {
 
     uv_loop_init(&loop);
 
+#ifdef _WIN32
+    {
+        uintptr_t th = _beginthreadex(NULL, 0, stdin_reader, &loop, 0, NULL);
+        if (!th) {
+            fprintf(stderr, "failed to start stdin reader thread\n");
+            return 1;
+        }
+        CloseHandle((HANDLE)th);
+    }
+#else
     uv_tty_init(&loop, &tty_handle, STDIN_FILENO, 1);
     uv_read_start((uv_stream_t *)&tty_handle, alloc_buffer, read_stdin);
+#endif
 
     uv_signal_init(&loop, &sig_handle);
     uv_signal_start(&sig_handle, on_signal, SIGINT);
