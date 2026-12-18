@@ -50,9 +50,14 @@ static int status_porcelain_z(git_repository *repo, kstring_t *out) {
 
     opts.version = GIT_STATUS_OPTIONS_VERSION;
     opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
+    /* git status detects renames head->index (staged) but never
+     * index->workdir: a worktree "rename" shows as deleted plus
+     * untracked.  Skip GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR both
+     * to match porcelain output and to avoid the content-similarity
+     * scoring, which is the expensive part of status on large
+     * changesets. */
     opts.flags = GIT_STATUS_OPT_INCLUDE_UNREADABLE |
                  GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX |
-                 GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR |
                  GIT_STATUS_OPT_UPDATE_INDEX |
                  GIT_STATUS_OPT_SORT_CASE_SENSITIVELY;
     if (status_show_untracked(repo))

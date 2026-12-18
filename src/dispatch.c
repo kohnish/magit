@@ -822,18 +822,48 @@ static const magit_op_t *op_find(const char *name) {
     return NULL;
 }
 
+/* libgit2 repository objects can't be shared across threads, but a
+ * libuv worker thread can safely reuse one handle across its
+ * sequential ops.  A server process serves a single repository, so
+ * one cached handle per thread suffices; this avoids paying
+ * git_repository_open_ext for every one of the ~20 ops a status
+ * refresh fans out, which is costly on slow filesystems (network
+ * mounts, case-insensitive volumes, antivirus-scanned trees). */
+static _Thread_local git_repository *t_op_repo = NULL;
+static _Thread_local char *t_op_repo_path = NULL;
+
 static void op_worker(uv_work_t *req) {
     op_req_T *d = req->data;
     git_repository *repo = NULL;
     uint64_t t0 = gh_now_ms();
+    int open_ms = -1;
 
-    int open_ret = git_repository_open_ext(&repo, d->repo_path->s, 0, NULL);
-    if (open_ret < 0) {
-        GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_ERROR, open_ret,
-                          "git_repository_open_ext(%s) for op %s",
-                          d->repo_path->s, d->op);
-        d->result = open_ret;
-        return;
+    if (t_op_repo && t_op_repo_path &&
+        strcmp(t_op_repo_path, d->repo_path->s) == 0) {
+        repo = t_op_repo;
+    } else {
+        uint64_t ot0 = gh_now_ms();
+        int open_ret = git_repository_open_ext(&repo, d->repo_path->s, 0, NULL);
+        open_ms = (int)(gh_now_ms() - ot0);
+        if (open_ret < 0) {
+            GH_LOG_GIT_ERR_AT(GH_LOG_LEVEL_ERROR, open_ret,
+                              "git_repository_open_ext(%s) for op %s",
+                              d->repo_path->s, d->op);
+            d->result = open_ret;
+            return;
+        }
+        if (t_op_repo)
+            git_repository_free(t_op_repo);
+        free(t_op_repo_path);
+        t_op_repo = repo;
+        t_op_repo_path = strdup(d->repo_path->s);
+        if (!t_op_repo_path) {
+            git_repository_free(repo);
+            t_op_repo = NULL;
+            d->result = -1;
+            snprintf(d->err, sizeof(d->err), "out of memory");
+            return;
+        }
     }
 
     msgpack_unpacked args;
@@ -857,9 +887,13 @@ static void op_worker(uv_work_t *req) {
     }
 
     msgpack_unpacked_destroy(&args);
-    git_repository_free(repo);
-    GH_LOG_DEBUG("op %s: rc=%d in %" PRIu64 " ms", d->op, d->result,
-                 gh_now_ms() - t0);
+    /* repo stays open: it's the thread-local cache entry. */
+    if (open_ms >= 0)
+        GH_LOG_DEBUG("op %s: repo open took %d ms, op total %" PRIu64 " ms",
+                     d->op, open_ms, gh_now_ms() - t0);
+    else
+        GH_LOG_DEBUG("op %s: rc=%d in %" PRIu64 " ms (repo cached)",
+                     d->op, d->result, gh_now_ms() - t0);
 }
 
 static void after_op(uv_work_t *req, int status) {
