@@ -37,6 +37,10 @@ test-uidiff:
 	@$(BATCH) $(LOAD_PATH) -L $(TOP)test \
 	  -l $(TOP)test/ui-diff.el -- $(SCENARIO)
 
+bench-status:
+	@printf "Benchmarking magit-status vs magit-status-new...\n"
+	@$(BATCH) $(LOAD_PATH) -l $(TOP)test/bench-status.el -- $(ARGS)
+
 lisp: magit-tests.elc
 
 %.elc: %.el

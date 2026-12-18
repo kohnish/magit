@@ -13,7 +13,7 @@
         (magit-display-buffer-noselect t))
     (let ((buf (if use-server
                    (magit-status--try-server dir)
-                 (magit-status--setup-buffer-cli dir))))
+                 (magit-status-setup-buffer dir))))
       (unwind-protect
           (with-current-buffer buf (buffer-string))
         (dolist (b (buffer-list))

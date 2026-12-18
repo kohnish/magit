@@ -342,9 +342,10 @@ prefix arguments:
   "Show the status of the current Git repository in a buffer.
 
 Like `magit-status', but explicitly uses the magit-server
-(libgit2) backend via `magit-status-new-setup-buffer'.  The
-git-CLI path is only used as a fallback when the server is
-unavailable or fails."
+(libgit2) backend via `magit-status-new-setup-buffer'.  There
+is no fallback to the git-CLI path: if the server is
+unavailable or fails, an error is signaled.  Use
+`magit-status' for the git-CLI backend."
   (interactive
    (magit-status--read-args))
   (magit-status--run directory cache #'magit-status-new-setup-buffer))
@@ -494,8 +495,7 @@ Type \\[magit-commit] to create a commit.
 
 (defun magit-status--try-server (directory)
   "Return a status buffer for DIRECTORY via magit-server, or nil.
-Nil means the server is unavailable or failed; callers should fall
-back to `magit-status-setup-buffer'."
+Nil means the server is unavailable or failed."
   (require 'magit-client)
   (condition-case nil
       (let ((default-directory (expand-file-name directory)))
@@ -510,16 +510,16 @@ back to `magit-status-setup-buffer'."
 
 (defun magit-status-new-setup-buffer (&optional directory)
   "Show the status of the repository containing DIRECTORY.
-Try the magit-server (libgit2) path first; if the server binary is
-missing, fails, or cannot handle the repository, fall back to the
-git-CLI path (`magit-status-setup-buffer')."
+Uses the magit-server (libgit2) backend; signals an error if the
+server is unavailable or fails.  For the git-CLI backend use
+`magit-status-setup-buffer' instead."
   (unless directory
     (setq directory default-directory))
   (when (file-remote-p directory)
     (magit-git-version-assert))
   (or (and (not (file-remote-p directory))
            (magit-status--try-server directory))
-      (magit-status-setup-buffer directory)))
+      (user-error "magit-server is unavailable or failed; use `magit-status' for the git-CLI backend")))
 
 
 
